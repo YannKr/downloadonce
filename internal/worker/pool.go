@@ -292,8 +292,16 @@ func (p *Pool) processJob(ctx context.Context, job *model.Job) error {
 			p.publishProgress(job, 60)
 			jpegQuality := 92
 
-			// Try Go-native embed first.
-			goErr := watermark.GoInvisibleImageEmbed(ctx, visibleOutput, outputPath, payloadHex, jpegQuality)
+			// Use enhanced (multi-channel Y+U) or standard (U-only) based on config.
+			useEnhanced := p.cfg.WMRobustness == "enhanced"
+
+			var goErr error
+			if useEnhanced {
+				goErr = watermark.GoEnhancedImageEmbed(ctx, visibleOutput, outputPath, payloadHex, jpegQuality)
+			} else {
+				goErr = watermark.GoInvisibleImageEmbed(ctx, visibleOutput, outputPath, payloadHex, jpegQuality)
+			}
+
 			if goErr != nil {
 				slog.Warn("go invisible embed failed, falling back to python", "error", goErr)
 				// Fall back to Python if configured.
@@ -313,7 +321,11 @@ func (p *Pool) processJob(ctx context.Context, job *model.Job) error {
 				}
 			} else {
 				os.Remove(visibleOutput)
-				wmAlgorithm = "dwtDctSvd-go"
+				if useEnhanced {
+					wmAlgorithm = "dwtDctSvd-go-enhanced"
+				} else {
+					wmAlgorithm = "dwtDctSvd-go"
+				}
 			}
 
 			db.UpdateJobProgress(p.database, job.ID, 90) // invisible done
@@ -451,9 +463,13 @@ func (p *Pool) processDetectJob(ctx context.Context, job *model.Job) error {
 			payloadHex = watermark.MajorityVote(payloads)
 		}
 	} else {
-		// Try Go-native detection first (handles both Go-embedded and Python-embedded files
-		// once cross-compatibility testing confirms parameter alignment).
-		payloadHex, err = watermark.GoInvisibleImageDetect(ctx, inputPath, watermark.PayloadLength)
+		// Try enhanced multi-channel detection first (handles dwtDctSvd-go-enhanced).
+		payloadHex, err = watermark.GoEnhancedImageDetect(ctx, inputPath, watermark.PayloadLength)
+		if err != nil || payloadHex == "" {
+			slog.Debug("enhanced detect failed or empty, trying standard", "error", err)
+			// Try standard single-channel Go detection.
+			payloadHex, err = watermark.GoInvisibleImageDetect(ctx, inputPath, watermark.PayloadLength)
+		}
 		if err != nil || payloadHex == "" {
 			slog.Debug("go invisible detect failed or empty, falling back to python", "error", err)
 			// Fall back to Python detection for legacy files while Python is available.
