@@ -15,6 +15,9 @@
       {{if .Data.Asset.Width}}
       <p>Resolution: {{derefInt64 .Data.Asset.Width}}x{{derefInt64 .Data.Asset.Height}}</p>
       {{end}}
+      {{if .Data.Asset.PageCount}}
+      <p>Pages: {{derefInt .Data.Asset.PageCount}}</p>
+      {{end}}
       {{end}}
     </div>
 

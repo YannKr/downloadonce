@@ -287,7 +287,12 @@ func (h *Handler) UploadComplete(w http.ResponseWriter, r *http.Request) {
 	}
 	var duration *float64
 	var width, height *int64
-	if probe, probeErr := watermark.Probe(destPath); probeErr == nil && probe.Width > 0 {
+	var pageCount *int
+	if assetType == "document" {
+		if pc, err := watermark.PDFPageCount(destPath); err == nil && pc > 0 {
+			pageCount = &pc
+		}
+	} else if probe, probeErr := watermark.Probe(destPath); probeErr == nil && probe.Width > 0 {
 		w64 := int64(probe.Width)
 		h64 := int64(probe.Height)
 		width = &w64
@@ -304,6 +309,8 @@ func (h *Handler) UploadComplete(w http.ResponseWriter, r *http.Request) {
 			seekSec = *duration * 0.1
 		}
 		watermark.ExtractVideoThumbnail(ctx, destPath, thumbPath, seekSec)
+	} else if assetType == "document" {
+		watermark.ExtractPDFThumbnail(destPath, thumbPath)
 	} else {
 		watermark.ExtractImageThumbnail(ctx, destPath, thumbPath)
 	}
@@ -323,6 +330,7 @@ func (h *Handler) UploadComplete(w http.ResponseWriter, r *http.Request) {
 		Duration:     duration,
 		Width:        width,
 		Height:       height,
+		PageCount:    pageCount,
 	}
 	if err := db.CreateAsset(h.DB, asset); err != nil {
 		slog.Error("upload complete: insert asset", "error", err)

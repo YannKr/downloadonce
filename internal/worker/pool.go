@@ -97,7 +97,7 @@ func (p *Pool) Stop() {
 func (p *Pool) run(ctx context.Context, id int) {
 	defer p.wg.Done()
 
-	jobTypes := []string{"watermark_video", "watermark_image", "detect"}
+	jobTypes := []string{"watermark_video", "watermark_image", "watermark_document", "detect"}
 
 	for {
 		select {
@@ -322,6 +322,26 @@ func (p *Pool) processJob(ctx context.Context, job *model.Job) error {
 			db.UpdateJobProgress(p.database, job.ID, 90)
 			p.publishProgress(job, 90)
 		}
+
+	case "watermark_document":
+		shortID := payloadHex
+		if len(shortID) > 8 {
+			shortID = shortID[:8]
+		}
+		err = watermark.PDFWatermark(watermark.PDFParams{
+			InputPath:     inputPath,
+			OutputPath:    outputPath,
+			RecipientName: recipient.Name,
+			ShortID:       shortID,
+			PayloadHex:    payloadHex,
+		})
+		if err != nil {
+			os.Remove(outputPath)
+			return err
+		}
+		wmAlgorithm = "pdf-visible-metadata"
+		db.UpdateJobProgress(p.database, job.ID, 90)
+		p.publishProgress(job, 90)
 
 	default:
 		return fmt.Errorf("unknown job type: %s", job.JobType)

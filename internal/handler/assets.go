@@ -227,6 +227,7 @@ func (h *Handler) processAssetFromReader(accountID string, r io.Reader, original
 
 	var duration *float64
 	var width, height *int64
+	var pageCount *int
 	if assetType == "video" {
 		probe, err := watermark.Probe(srcPath)
 		if err != nil {
@@ -248,6 +249,13 @@ func (h *Handler) processAssetFromReader(accountID string, r io.Reader, original
 		}
 	}
 
+	// PDF-specific: get page count
+	if assetType == "document" {
+		if pc, err := watermark.PDFPageCount(srcPath); err == nil && pc > 0 {
+			pageCount = &pc
+		}
+	}
+
 	thumbPath := filepath.Join(assetDir, "thumb.jpg")
 	ctx := context.Background()
 	if assetType == "video" {
@@ -257,6 +265,10 @@ func (h *Handler) processAssetFromReader(accountID string, r io.Reader, original
 		}
 		if err := watermark.ExtractVideoThumbnail(ctx, srcPath, thumbPath, seekSec); err != nil {
 			slog.Warn("thumbnail extraction failed", "error", err)
+		}
+	} else if assetType == "document" {
+		if err := watermark.ExtractPDFThumbnail(srcPath, thumbPath); err != nil {
+			slog.Warn("pdf thumbnail extraction failed", "error", err)
 		}
 	} else {
 		if err := watermark.ExtractImageThumbnail(ctx, srcPath, thumbPath); err != nil {
@@ -276,6 +288,7 @@ func (h *Handler) processAssetFromReader(accountID string, r io.Reader, original
 		Duration:     duration,
 		Width:        width,
 		Height:       height,
+		PageCount:    pageCount,
 	}
 
 	if err := db.CreateAsset(h.DB, asset); err != nil {

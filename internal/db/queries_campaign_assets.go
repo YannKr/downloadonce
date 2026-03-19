@@ -30,7 +30,7 @@ func ListCampaignAssets(database *sql.DB, campaignID string) ([]model.Asset, err
 	rows, err := database.Query(`
 		SELECT a.id, a.account_id, a.title, a.asset_type, a.original_path,
 		       a.file_size_bytes, a.sha256_original, a.mime_type,
-		       a.duration_secs, a.resolution_w, a.resolution_h, a.created_at
+		       a.duration_secs, a.resolution_w, a.resolution_h, a.page_count, a.created_at
 		FROM campaign_assets ca
 		JOIN assets a ON a.id = ca.asset_id
 		WHERE ca.campaign_id = ?
@@ -47,7 +47,7 @@ func ListCampaignAssets(database *sql.DB, campaignID string) ([]model.Asset, err
 		if err := rows.Scan(
 			&a.ID, &a.AccountID, &a.OriginalName, &a.AssetType, &a.OriginalPath,
 			&a.FileSize, &a.SHA256, &a.MimeType,
-			&a.Duration, &a.Width, &a.Height, &createdAt,
+			&a.Duration, &a.Width, &a.Height, &a.PageCount, &createdAt,
 		); err != nil {
 			return nil, err
 		}

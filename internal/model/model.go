@@ -32,6 +32,7 @@ type Asset struct {
 	Duration     *float64
 	Width        *int64
 	Height       *int64
+	PageCount    *int
 	CreatedAt    time.Time
 }
 

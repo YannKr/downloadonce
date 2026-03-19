@@ -14,6 +14,7 @@ import (
 	"github.com/YannKr/downloadonce/internal/auth"
 	"github.com/YannKr/downloadonce/internal/db"
 	"github.com/YannKr/downloadonce/internal/model"
+	"github.com/YannKr/downloadonce/internal/watermark"
 )
 
 type campaignNewData struct {
@@ -380,10 +381,7 @@ func (h *Handler) CampaignPublish(w http.ResponseWriter, r *http.Request) {
 	db.SetCampaignPublished(h.DB, id)
 	for _, t := range tokens {
 		for _, asset := range assets {
-			jobType := "watermark_video"
-			if asset.AssetType == "image" {
-				jobType = "watermark_image"
-			}
+			jobType := watermark.JobTypeForAsset(asset.AssetType)
 			job := &model.Job{
 				ID:         uuid.New().String(),
 				JobType:    jobType,
@@ -621,10 +619,7 @@ func (h *Handler) CampaignAddRecipients(w http.ResponseWriter, r *http.Request) 
 		// For published campaigns, immediately enqueue watermark jobs for all assets
 		if campaign.State != "DRAFT" {
 			for _, asset := range assets {
-				jobType := "watermark_video"
-				if asset.AssetType == "image" {
-					jobType = "watermark_image"
-				}
+				jobType := watermark.JobTypeForAsset(asset.AssetType)
 				job := &model.Job{
 					ID:         uuid.New().String(),
 					JobType:    jobType,

@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/YannKr/downloadonce/internal/db"
 	"github.com/YannKr/downloadonce/internal/model"
+	"github.com/YannKr/downloadonce/internal/watermark"
 )
 
 type downloadPageData struct {
@@ -65,10 +66,7 @@ func (h *Handler) DownloadPage(w http.ResponseWriter, r *http.Request) {
 		}
 
 		for _, asset := range assets {
-			jobType := "watermark_video"
-			if asset.AssetType == "image" {
-				jobType = "watermark_image"
-			}
+			jobType := watermark.JobTypeForAsset(asset.AssetType)
 			job := &model.Job{
 				ID:         uuid.New().String(),
 				JobType:    jobType,
