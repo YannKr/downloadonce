@@ -32,10 +32,17 @@
 {{end}}
 
 <div class="detail-grid">
+  {{if gt (len .Data.Assets) 1}}
+  <div class="detail-item">
+    <span class="detail-label">Assets</span>
+    <span>{{len .Data.Assets}} files</span>
+  </div>
+  {{else}}
   <div class="detail-item">
     <span class="detail-label">Asset</span>
     <span class="detail-value-truncate">{{.Data.Asset.OriginalName}} ({{.Data.Asset.AssetType}})</span>
   </div>
+  {{end}}
   <div class="detail-item">
     <span class="detail-label">Recipients</span>
     <span>{{.Data.Campaign.RecipientCount}}</span>
@@ -61,6 +68,30 @@
   </div>
   {{end}}
 </div>
+
+{{if gt (len .Data.Assets) 1}}
+<h2>Campaign Assets</h2>
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Name</th>
+      <th>Type</th>
+      <th>Size</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{range $idx, $asset := .Data.Assets}}
+    <tr>
+      <td>{{inc $idx}}</td>
+      <td>{{$asset.OriginalName}}</td>
+      <td>{{$asset.AssetType}}</td>
+      <td>{{formatBytes $asset.FileSize}}</td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+{{end}}
 
 {{if or (eq .Data.Campaign.State "READY") (eq .Data.Campaign.State "PROCESSING") (eq .Data.Campaign.State "EXPIRED") (eq .Data.Campaign.State "PARTIAL") (eq .Data.Campaign.State "FAILED")}}
 <div class="export-bar" style="margin-bottom:1rem;">

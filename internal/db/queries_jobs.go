@@ -9,8 +9,8 @@ import (
 
 func EnqueueJob(database *sql.DB, j *model.Job) error {
 	_, err := database.Exec(
-		`INSERT INTO jobs (id, job_type, campaign_id, token_id, state) VALUES (?, ?, ?, ?, 'PENDING')`,
-		j.ID, j.JobType, j.CampaignID, j.TokenID,
+		`INSERT INTO jobs (id, job_type, campaign_id, token_id, asset_id, state) VALUES (?, ?, ?, ?, ?, 'PENDING')`,
+		j.ID, j.JobType, j.CampaignID, j.TokenID, j.AssetID,
 	)
 	return err
 }
@@ -48,14 +48,14 @@ func ClaimNextJob(database *sql.DB, jobTypes []string) (*model.Job, error) {
 	query += `) AND (next_retry_at IS NULL OR next_retry_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 			ORDER BY created_at ASC LIMIT 1
 		)
-		RETURNING id, job_type, campaign_id, token_id, state, progress,
+		RETURNING id, job_type, campaign_id, token_id, COALESCE(asset_id, ''), state, progress,
 		          COALESCE(input_path, ''), COALESCE(result_data, ''),
 		          retry_count, created_at, started_at`
 
 	j := &model.Job{}
 	var createdAt, startedAt SQLiteTime
 	err := database.QueryRow(query, args...).Scan(
-		&j.ID, &j.JobType, &j.CampaignID, &j.TokenID,
+		&j.ID, &j.JobType, &j.CampaignID, &j.TokenID, &j.AssetID,
 		&j.State, &j.Progress, &j.InputPath, &j.ResultData,
 		&j.RetryCount, &createdAt, &startedAt,
 	)
@@ -145,12 +145,12 @@ func GetJob(database *sql.DB, id string) (*model.Job, error) {
 	var createdAt SQLiteTime
 	var startedAt, completedAt sql.NullString
 	err := database.QueryRow(`
-		SELECT id, job_type, campaign_id, token_id, state, progress,
+		SELECT id, job_type, campaign_id, token_id, COALESCE(asset_id, ''), state, progress,
 		       COALESCE(error_message, ''), COALESCE(input_path, ''), COALESCE(result_data, ''),
 		       retry_count, max_retries, created_at, started_at, completed_at
 		FROM jobs WHERE id = ?`, id,
 	).Scan(
-		&j.ID, &j.JobType, &j.CampaignID, &j.TokenID,
+		&j.ID, &j.JobType, &j.CampaignID, &j.TokenID, &j.AssetID,
 		&j.State, &j.Progress, &j.ErrorMessage,
 		&j.InputPath, &j.ResultData,
 		&j.RetryCount, &j.MaxRetries,
@@ -203,7 +203,7 @@ func CountJobsByCampaignDetailed(database *sql.DB, campaignID string) (total, co
 
 func ListJobsByCampaign(database *sql.DB, campaignID string) ([]model.Job, error) {
 	rows, err := database.Query(`
-		SELECT id, job_type, campaign_id, token_id, state, progress,
+		SELECT id, job_type, campaign_id, token_id, COALESCE(asset_id, ''), state, progress,
 		       COALESCE(error_message, ''), retry_count, max_retries, created_at
 		FROM jobs WHERE campaign_id = ?
 		ORDER BY created_at ASC`, campaignID)
@@ -216,7 +216,7 @@ func ListJobsByCampaign(database *sql.DB, campaignID string) ([]model.Job, error
 	for rows.Next() {
 		var j model.Job
 		var createdAt SQLiteTime
-		if err := rows.Scan(&j.ID, &j.JobType, &j.CampaignID, &j.TokenID,
+		if err := rows.Scan(&j.ID, &j.JobType, &j.CampaignID, &j.TokenID, &j.AssetID,
 			&j.State, &j.Progress, &j.ErrorMessage,
 			&j.RetryCount, &j.MaxRetries, &createdAt); err != nil {
 			return nil, err
@@ -232,12 +232,12 @@ func ListJobsByCampaign(database *sql.DB, campaignID string) ([]model.Job, error
 // a job already existed (no new row inserted).
 func EnqueueJobIfNotExists(database *sql.DB, j *model.Job) (alreadyExists bool, err error) {
 	res, err := database.Exec(
-		`INSERT INTO jobs (id, job_type, campaign_id, token_id, state)
-		 SELECT ?, ?, ?, ?, 'PENDING'
+		`INSERT INTO jobs (id, job_type, campaign_id, token_id, asset_id, state)
+		 SELECT ?, ?, ?, ?, ?, 'PENDING'
 		 WHERE NOT EXISTS (
-		   SELECT 1 FROM jobs WHERE token_id = ? AND state IN ('PENDING', 'RUNNING')
+		   SELECT 1 FROM jobs WHERE token_id = ? AND asset_id = ? AND state IN ('PENDING', 'RUNNING')
 		 )`,
-		j.ID, j.JobType, j.CampaignID, j.TokenID, j.TokenID,
+		j.ID, j.JobType, j.CampaignID, j.TokenID, j.AssetID, j.TokenID, j.AssetID,
 	)
 	if err != nil {
 		return false, err
@@ -251,11 +251,11 @@ func GetJobByToken(database *sql.DB, tokenID string) (*model.Job, error) {
 	j := &model.Job{}
 	var createdAt SQLiteTime
 	err := database.QueryRow(`
-		SELECT id, job_type, campaign_id, token_id, state, progress,
+		SELECT id, job_type, campaign_id, token_id, COALESCE(asset_id, ''), state, progress,
 		       COALESCE(error_message, ''), retry_count, max_retries, created_at
 		FROM jobs WHERE token_id = ?
 		ORDER BY created_at DESC LIMIT 1`, tokenID,
-	).Scan(&j.ID, &j.JobType, &j.CampaignID, &j.TokenID,
+	).Scan(&j.ID, &j.JobType, &j.CampaignID, &j.TokenID, &j.AssetID,
 		&j.State, &j.Progress, &j.ErrorMessage,
 		&j.RetryCount, &j.MaxRetries, &createdAt)
 	if err == sql.ErrNoRows {

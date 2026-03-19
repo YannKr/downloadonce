@@ -62,6 +62,7 @@ type CampaignSummary struct {
 	Campaign
 	AssetName       string
 	AssetType       string
+	AssetCount      int
 	RecipientCount  int
 	DownloadedCount int
 	JobsTotal       int
@@ -105,11 +106,20 @@ type DownloadEvent struct {
 	CreatedAt   time.Time
 }
 
+type CampaignAsset struct {
+	ID         string
+	CampaignID string
+	AssetID    string
+	SortOrder  int
+	CreatedAt  time.Time
+}
+
 type Job struct {
 	ID           string
 	JobType      string
 	CampaignID   string
 	TokenID      string
+	AssetID      string
 	State        string
 	Progress     int
 	ErrorMessage string

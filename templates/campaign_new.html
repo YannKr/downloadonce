@@ -9,14 +9,40 @@
   </div>
 
   <div class="form-group">
-    <label for="asset_id">Asset</label>
-    <select id="asset_id" name="asset_id" required>
-      <option value="">-- Select an asset --</option>
+    <label>Assets <small class="text-muted">(select one or more)</small></label>
+    {{if .Data.Assets}}
+    <div class="checkbox-group" id="asset-list">
       {{range .Data.Assets}}
-      <option value="{{.ID}}" {{if eq .ID $.Data.AssetID}}selected{{end}}>{{.OriginalName}} ({{.AssetType}}, {{formatBytes .FileSize}})</option>
+      <label class="checkbox-label">
+        <input type="checkbox" name="asset_ids" value="{{.ID}}"
+               {{range $.Data.SelectedAssetIDs}}{{if eq . $.Data.AssetID}}checked{{end}}{{end}}
+               onchange="updateAssetCount()">
+        {{.OriginalName}} ({{.AssetType}}, {{formatBytes .FileSize}})
+      </label>
       {{end}}
-    </select>
+    </div>
+    <small class="text-muted" id="asset-count-msg"></small>
+    {{else}}
+    <p class="text-muted">No assets uploaded. <a href="/assets/upload">Upload one first</a>.</p>
+    {{end}}
   </div>
+  <script>
+  function updateAssetCount() {
+    var checked = document.querySelectorAll('input[name="asset_ids"]:checked').length;
+    var el = document.getElementById('asset-count-msg');
+    el.textContent = checked > 0 ? checked + ' asset(s) selected' : '';
+  }
+  // Check previously selected assets on page load (validation error re-render)
+  (function() {
+    var selected = [{{range .Data.SelectedAssetIDs}}"{{.}}",{{end}}];
+    if (selected.length > 0) {
+      document.querySelectorAll('input[name="asset_ids"]').forEach(function(cb) {
+        if (selected.indexOf(cb.value) >= 0) cb.checked = true;
+      });
+      updateAssetCount();
+    }
+  })();
+  </script>
 
   {{if .Data.Groups}}
   <div class="form-group">

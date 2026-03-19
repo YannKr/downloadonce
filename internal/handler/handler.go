@@ -102,6 +102,9 @@ func New(database *sql.DB, cfg *config.Config, templateFS fs.FS, mailer *email.M
 		"isNil": func(v interface{}) bool {
 			return v == nil
 		},
+		"inc": func(i int) int {
+			return i + 1
+		},
 		"stateBadge": func(state string) template.HTML {
 			class := "badge"
 			switch state {

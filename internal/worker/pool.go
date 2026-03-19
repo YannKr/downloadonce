@@ -180,9 +180,15 @@ func (p *Pool) processJob(ctx context.Context, job *model.Job) error {
 		return fmt.Errorf("load campaign %s: %w", job.CampaignID, err)
 	}
 
-	asset, err := db.GetAsset(p.database, campaign.AssetID)
+	// Use job.AssetID (multi-asset) with fallback to campaign.AssetID (legacy single-asset)
+	assetID := job.AssetID
+	if assetID == "" {
+		assetID = campaign.AssetID
+	}
+
+	asset, err := db.GetAsset(p.database, assetID)
 	if err != nil || asset == nil {
-		return fmt.Errorf("load asset %s: %w", campaign.AssetID, err)
+		return fmt.Errorf("load asset %s: %w", assetID, err)
 	}
 
 	recipient, err := db.GetRecipient(p.database, token.RecipientID)
@@ -199,11 +205,19 @@ func (p *Pool) processJob(ctx context.Context, job *model.Job) error {
 		ext = ".mp4"
 	}
 
-	outDir := filepath.Join(p.cfg.DataDir, "watermarked", job.CampaignID)
+	// Multi-asset path structure: watermarked/{campaign_id}/{token_id}/{asset_id}.ext
+	// Single-asset fallback: watermarked/{campaign_id}/{token_id}.ext
+	var outDir, outputPath string
+	if job.AssetID != "" {
+		outDir = filepath.Join(p.cfg.DataDir, "watermarked", job.CampaignID, job.TokenID)
+		outputPath = filepath.Join(outDir, job.AssetID+ext)
+	} else {
+		outDir = filepath.Join(p.cfg.DataDir, "watermarked", job.CampaignID)
+		outputPath = filepath.Join(outDir, job.TokenID+ext)
+	}
 	if err := os.MkdirAll(outDir, 0755); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
-	outputPath := filepath.Join(outDir, job.TokenID+ext)
 
 	wmText := watermark.WatermarkText(job.TokenID, recipient.Name)
 
@@ -323,16 +337,64 @@ func (p *Pool) processJob(ctx context.Context, job *model.Job) error {
 		return fmt.Errorf("filesize: %w", err)
 	}
 
-	relPath := filepath.Join("watermarked", job.CampaignID, job.TokenID+ext)
-	if err := db.ActivateToken(p.database, job.TokenID, relPath, sha, size); err != nil {
-		return fmt.Errorf("activate token: %w", err)
+	// Build relative path for this watermarked file
+	var relPath string
+	if job.AssetID != "" {
+		relPath = filepath.Join("watermarked", job.CampaignID, job.TokenID, job.AssetID+ext)
+	} else {
+		relPath = filepath.Join("watermarked", job.CampaignID, job.TokenID+ext)
 	}
 
-	db.InsertWatermarkIndex(p.database, payloadHex, job.TokenID, job.CampaignID, recipient.ID, wmAlgorithm)
-
-	p.publishTokenReady(job)
+	// For multi-asset campaigns, only activate token when ALL asset jobs for this token are done.
+	// For single-asset (legacy), activate immediately.
+	if job.AssetID != "" {
+		p.tryActivateMultiAssetToken(job, relPath, sha, size, recipient.ID, payloadHex, wmAlgorithm)
+	} else {
+		if err := db.ActivateToken(p.database, job.TokenID, relPath, sha, size); err != nil {
+			return fmt.Errorf("activate token: %w", err)
+		}
+		db.InsertWatermarkIndex(p.database, payloadHex, job.TokenID, job.CampaignID, recipient.ID, wmAlgorithm)
+		p.publishTokenReady(job)
+	}
 
 	return nil
+}
+
+// tryActivateMultiAssetToken checks if all asset jobs for a given token are
+// complete. If so, it activates the token with the path to the first asset's
+// watermarked file (the download page will list all assets).
+func (p *Pool) tryActivateMultiAssetToken(job *model.Job, relPath, sha string, size int64, recipientID, payloadHex, wmAlgorithm string) {
+	// Insert watermark index for this specific asset
+	db.InsertWatermarkIndex(p.database, payloadHex, job.TokenID, job.CampaignID, recipientID, wmAlgorithm)
+
+	// Count how many asset jobs exist for this token vs how many are completed
+	var totalAssetJobs, completedAssetJobs int
+	err := p.database.QueryRow(`
+		SELECT COUNT(*),
+		       SUM(CASE WHEN state = 'COMPLETED' THEN 1 ELSE 0 END)
+		FROM jobs
+		WHERE token_id = ? AND asset_id IS NOT NULL AND asset_id != ''`,
+		job.TokenID,
+	).Scan(&totalAssetJobs, &completedAssetJobs)
+	if err != nil {
+		slog.Error("count multi-asset jobs for token", "error", err, "token", job.TokenID)
+		return
+	}
+
+	// The current job hasn't been marked COMPLETED yet at this point (that happens in run()),
+	// so we need to account for this job being about to complete.
+	completedAssetJobs++ // include the current job
+
+	slog.Debug("multi-asset token progress", "token", job.TokenID, "completed", completedAssetJobs, "total", totalAssetJobs)
+
+	if completedAssetJobs >= totalAssetJobs {
+		// All asset jobs done — activate the token with the first asset's path
+		if err := db.ActivateToken(p.database, job.TokenID, relPath, sha, size); err != nil {
+			slog.Error("activate multi-asset token", "error", err, "token", job.TokenID)
+			return
+		}
+		p.publishTokenReady(job)
+	}
 }
 
 // detectResult is the JSON structure stored in result_data for detect jobs.

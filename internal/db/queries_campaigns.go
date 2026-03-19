@@ -59,7 +59,9 @@ func ListCampaigns(database *sql.DB, accountID string, showAll bool, showArchive
 	query := `
 		SELECT c.id, c.account_id, c.asset_id, c.name, c.max_downloads, c.expires_at,
 		  c.visible_wm, c.invisible_wm, c.state, c.created_at, c.published_at,
-		  a.title AS asset_name, a.asset_type,
+		  COALESCE(a.title, '(multiple)') AS asset_name,
+		  COALESCE(a.asset_type, 'mixed') AS asset_type,
+		  (SELECT COUNT(*) FROM campaign_assets WHERE campaign_id = c.id) AS asset_count,
 		  (SELECT COUNT(*) FROM download_tokens WHERE campaign_id = c.id) AS recipient_count,
 		  (SELECT COUNT(DISTINCT de.token_id) FROM download_events de
 		    JOIN download_tokens dt ON dt.id = de.token_id WHERE dt.campaign_id = c.id) AS downloaded_count,
@@ -68,7 +70,7 @@ func ListCampaigns(database *sql.DB, accountID string, showAll bool, showArchive
 		  (SELECT COUNT(*) FROM jobs WHERE campaign_id = c.id AND state = 'FAILED') AS jobs_failed,
 		  acc.name AS creator_name
 		FROM campaigns c
-		JOIN assets a ON a.id = c.asset_id
+		LEFT JOIN assets a ON a.id = c.asset_id
 		JOIN accounts acc ON acc.id = c.account_id`
 
 	archivedFilter := ` AND c.state != 'ARCHIVED'`
@@ -99,7 +101,7 @@ func ListCampaigns(database *sql.DB, accountID string, showAll bool, showArchive
 		err := rows.Scan(
 			&cs.ID, &cs.AccountID, &cs.AssetID, &cs.Name, &cs.MaxDownloads, &expiresAt,
 			&visibleWM, &invisibleWM, &cs.State, &createdAt, &publishedAt,
-			&cs.AssetName, &cs.AssetType,
+			&cs.AssetName, &cs.AssetType, &cs.AssetCount,
 			&cs.RecipientCount, &cs.DownloadedCount,
 			&cs.JobsTotal, &cs.JobsCompleted, &cs.JobsFailed,
 			&cs.CreatorName,
@@ -213,8 +215,8 @@ func ExpireCampaignAndTokens(database *sql.DB, campaignID string) error {
 }
 
 // CloneCampaign creates a new DRAFT campaign and its PENDING tokens inside a
-// single transaction.
-func CloneCampaign(database *sql.DB, newCampaign *model.Campaign, recipientIDs []string) (skipped int, err error) {
+// single transaction. Also copies campaign_assets from the source campaign.
+func CloneCampaign(database *sql.DB, newCampaign *model.Campaign, recipientIDs []string, srcCampaignID string) (skipped int, err error) {
 	tx, err := database.Begin()
 	if err != nil {
 		return 0, err
@@ -236,6 +238,13 @@ func CloneCampaign(database *sql.DB, newCampaign *model.Campaign, recipientIDs [
 	)
 	if err != nil {
 		return 0, err
+	}
+
+	// Copy campaign_assets from source campaign
+	if srcCampaignID != "" {
+		if err := CopyCampaignAssetsTx(tx, srcCampaignID, newCampaign.ID); err != nil {
+			slog.Warn("clone: copy campaign assets failed", "error", err)
+		}
 	}
 
 	for _, rid := range recipientIDs {

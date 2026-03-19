@@ -14,21 +14,22 @@ import (
 )
 
 type apiCampaign struct {
-	ID              string  `json:"id"`
-	Name            string  `json:"name"`
-	AssetID         string  `json:"asset_id"`
-	State           string  `json:"state"`
-	MaxDownloads    *int    `json:"max_downloads"`
-	ExpiresAt       *string `json:"expires_at"`
-	VisibleWM       bool    `json:"visible_wm"`
-	InvisibleWM     bool    `json:"invisible_wm"`
-	JobsTotal       int     `json:"jobs_total"`
-	JobsCompleted   int     `json:"jobs_completed"`
-	JobsFailed      int     `json:"jobs_failed"`
-	RecipientCount  int     `json:"recipient_count"`
-	DownloadedCount int     `json:"downloaded_count"`
-	CreatedAt       string  `json:"created_at"`
-	PublishedAt     *string `json:"published_at"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	AssetID         string   `json:"asset_id"`
+	AssetIDs        []string `json:"asset_ids,omitempty"`
+	State           string   `json:"state"`
+	MaxDownloads    *int     `json:"max_downloads"`
+	ExpiresAt       *string  `json:"expires_at"`
+	VisibleWM       bool     `json:"visible_wm"`
+	InvisibleWM     bool     `json:"invisible_wm"`
+	JobsTotal       int      `json:"jobs_total"`
+	JobsCompleted   int      `json:"jobs_completed"`
+	JobsFailed      int      `json:"jobs_failed"`
+	RecipientCount  int      `json:"recipient_count"`
+	DownloadedCount int      `json:"downloaded_count"`
+	CreatedAt       string   `json:"created_at"`
+	PublishedAt     *string  `json:"published_at"`
 }
 
 type apiToken struct {
@@ -106,6 +107,7 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name         string   `json:"name"`
 		AssetID      string   `json:"asset_id"`
+		AssetIDs     []string `json:"asset_ids"`
 		RecipientIDs []string `json:"recipient_ids"`
 		MaxDownloads *int     `json:"max_downloads"`
 		ExpiresAt    string   `json:"expires_at"`
@@ -121,8 +123,14 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 		renderJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "name is required")
 		return
 	}
-	if body.AssetID == "" {
-		renderJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "asset_id is required")
+
+	// Support both asset_id (singular, backward compat) and asset_ids (plural)
+	assetIDs := body.AssetIDs
+	if len(assetIDs) == 0 && body.AssetID != "" {
+		assetIDs = []string{body.AssetID}
+	}
+	if len(assetIDs) == 0 {
+		renderJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "asset_id or asset_ids is required")
 		return
 	}
 	if len(body.RecipientIDs) == 0 {
@@ -130,20 +138,25 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	asset, err := db.GetAsset(h.DB, body.AssetID)
-	if err != nil {
-		renderJSONError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to get asset")
-		return
-	}
-	if asset == nil {
-		renderJSONError(w, http.StatusNotFound, "NOT_FOUND", "asset not found")
-		return
+	// Validate all assets
+	var validAssets []model.Asset
+	for _, aid := range assetIDs {
+		asset, err := db.GetAsset(h.DB, aid)
+		if err != nil {
+			renderJSONError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to get asset")
+			return
+		}
+		if asset == nil {
+			renderJSONError(w, http.StatusNotFound, "NOT_FOUND", "asset not found: "+aid)
+			return
+		}
+		validAssets = append(validAssets, *asset)
 	}
 
 	campaign := &model.Campaign{
 		ID:           uuid.New().String(),
 		AccountID:    accountID,
-		AssetID:      body.AssetID,
+		AssetID:      validAssets[0].ID,
 		Name:         body.Name,
 		MaxDownloads: body.MaxDownloads,
 		VisibleWM:    body.VisibleWM,
@@ -166,6 +179,19 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Link assets to campaign via campaign_assets
+	for i, asset := range validAssets {
+		ca := &model.CampaignAsset{
+			ID:         uuid.New().String(),
+			CampaignID: campaign.ID,
+			AssetID:    asset.ID,
+			SortOrder:  i,
+		}
+		if err := db.AddCampaignAsset(h.DB, ca); err != nil {
+			slog.Error("api add campaign asset", "error", err, "asset_id", asset.ID)
+		}
+	}
+
 	tokens := make([]*model.DownloadToken, 0, len(body.RecipientIDs))
 	for _, rid := range body.RecipientIDs {
 		token := &model.DownloadToken{
@@ -184,23 +210,26 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if body.AutoPublish {
-		jobType := "watermark_video"
-		if asset.AssetType == "image" {
-			jobType = "watermark_image"
-		}
 		db.SetCampaignPublished(h.DB, campaign.ID)
 		campaign.State = "PROCESSING"
 		now := time.Now()
 		campaign.PublishedAt = &now
 		for _, t := range tokens {
-			job := &model.Job{
-				ID:         uuid.New().String(),
-				JobType:    jobType,
-				CampaignID: campaign.ID,
-				TokenID:    t.ID,
-			}
-			if err := db.EnqueueJob(h.DB, job); err != nil {
-				slog.Error("api auto-publish enqueue job", "error", err, "token", t.ID)
+			for _, asset := range validAssets {
+				jobType := "watermark_video"
+				if asset.AssetType == "image" {
+					jobType = "watermark_image"
+				}
+				job := &model.Job{
+					ID:         uuid.New().String(),
+					JobType:    jobType,
+					CampaignID: campaign.ID,
+					TokenID:    t.ID,
+					AssetID:    asset.ID,
+				}
+				if err := db.EnqueueJob(h.DB, job); err != nil {
+					slog.Error("api auto-publish enqueue job", "error", err, "token", t.ID, "asset", asset.ID)
+				}
 			}
 		}
 	}
@@ -209,6 +238,10 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 
 	jobsTotal, jobsCompleted, jobsFailed, _ := db.CountJobsByCampaign(h.DB, campaign.ID)
 	ac := campaignToAPI(campaign, jobsTotal, jobsCompleted, jobsFailed, len(tokens), 0)
+	// Include asset_ids in API response
+	for _, a := range validAssets {
+		ac.AssetIDs = append(ac.AssetIDs, a.ID)
+	}
 	renderJSON(w, http.StatusCreated, ac)
 }
 
@@ -279,27 +312,34 @@ func (h *Handler) APICampaignPublish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	asset, err := db.GetAsset(h.DB, campaign.AssetID)
-	if err != nil || asset == nil {
-		renderJSONError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "asset not found")
-		return
-	}
-
-	jobType := "watermark_video"
-	if asset.AssetType == "image" {
-		jobType = "watermark_image"
+	// Load campaign assets (multi-asset)
+	assets, _ := db.ListCampaignAssets(h.DB, id)
+	if len(assets) == 0 {
+		asset, err := db.GetAsset(h.DB, campaign.AssetID)
+		if err != nil || asset == nil {
+			renderJSONError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "asset not found")
+			return
+		}
+		assets = []model.Asset{*asset}
 	}
 
 	db.SetCampaignPublished(h.DB, id)
 	for _, t := range tokens {
-		job := &model.Job{
-			ID:         uuid.New().String(),
-			JobType:    jobType,
-			CampaignID: id,
-			TokenID:    t.ID,
-		}
-		if err := db.EnqueueJob(h.DB, job); err != nil {
-			slog.Error("api enqueue watermark job", "error", err, "token", t.ID)
+		for _, asset := range assets {
+			jobType := "watermark_video"
+			if asset.AssetType == "image" {
+				jobType = "watermark_image"
+			}
+			job := &model.Job{
+				ID:         uuid.New().String(),
+				JobType:    jobType,
+				CampaignID: id,
+				TokenID:    t.ID,
+				AssetID:    asset.ID,
+			}
+			if err := db.EnqueueJob(h.DB, job); err != nil {
+				slog.Error("api enqueue watermark job", "error", err, "token", t.ID, "asset", asset.ID)
+			}
 		}
 	}
 	db.InsertAuditLog(h.DB, accountID, "campaign_published", "campaign", id, campaign.Name, r.RemoteAddr)
@@ -415,14 +455,15 @@ func (h *Handler) APICampaignAddRecipients(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	asset, err := db.GetAsset(h.DB, campaign.AssetID)
-	if err != nil || asset == nil {
-		renderJSONError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "asset not found")
-		return
-	}
-	jobType := "watermark_video"
-	if asset.AssetType == "image" {
-		jobType = "watermark_image"
+	// Load campaign assets for job creation
+	assets, _ := db.ListCampaignAssets(h.DB, id)
+	if len(assets) == 0 {
+		asset, err := db.GetAsset(h.DB, campaign.AssetID)
+		if err != nil || asset == nil {
+			renderJSONError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "asset not found")
+			return
+		}
+		assets = []model.Asset{*asset}
 	}
 
 	added := 0
@@ -447,14 +488,21 @@ func (h *Handler) APICampaignAddRecipients(w http.ResponseWriter, r *http.Reques
 			continue
 		}
 		if campaign.State != "DRAFT" {
-			job := &model.Job{
-				ID:         uuid.New().String(),
-				JobType:    jobType,
-				CampaignID: campaign.ID,
-				TokenID:    token.ID,
-			}
-			if err := db.EnqueueJob(h.DB, job); err != nil {
-				slog.Error("api enqueue watermark job for new token", "error", err, "token", token.ID)
+			for _, asset := range assets {
+				jobType := "watermark_video"
+				if asset.AssetType == "image" {
+					jobType = "watermark_image"
+				}
+				job := &model.Job{
+					ID:         uuid.New().String(),
+					JobType:    jobType,
+					CampaignID: campaign.ID,
+					TokenID:    token.ID,
+					AssetID:    asset.ID,
+				}
+				if err := db.EnqueueJob(h.DB, job); err != nil {
+					slog.Error("api enqueue watermark job for new token", "error", err, "token", token.ID, "asset", asset.ID)
+				}
 			}
 		}
 		added++

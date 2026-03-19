@@ -5,12 +5,16 @@
   <div class="download-card">
     <div class="download-info">
       <p>Prepared for: <strong>{{.Data.Recipient.Name}}</strong></p>
+      {{if gt (len .Data.Assets) 1}}
+      <p>Files: {{len .Data.Assets}} assets</p>
+      {{else if .Data.Asset}}
       <p>File: {{.Data.Asset.OriginalName}} ({{formatBytes .Data.Asset.FileSize}})</p>
       {{if .Data.Asset.Duration}}
       <p>Duration: {{formatDuration .Data.Asset.Duration}}</p>
       {{end}}
       {{if .Data.Asset.Width}}
       <p>Resolution: {{derefInt64 .Data.Asset.Width}}x{{derefInt64 .Data.Asset.Height}}</p>
+      {{end}}
       {{end}}
     </div>
 
@@ -19,7 +23,33 @@
       Unauthorized distribution can be traced back to you.
     </div>
 
+    {{if gt (len .Data.Assets) 1}}
+    {{/* Multi-asset: show file list with individual downloads */}}
+    <table style="width:100%;margin-bottom:1rem;">
+      <thead>
+        <tr>
+          <th>File</th>
+          <th>Type</th>
+          <th>Size</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range $idx, $asset := .Data.Assets}}
+        <tr>
+          <td>{{$asset.OriginalName}}</td>
+          <td>{{$asset.AssetType}}</td>
+          <td>{{formatBytes $asset.FileSize}}</td>
+          <td><a href="/d/{{$.Data.Token.ID}}/{{$idx}}/file" class="btn btn-sm btn-primary">Download</a></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+    <a href="/d/{{.Data.Token.ID}}/zip" class="btn btn-primary btn-lg">Download All as ZIP</a>
+    {{else}}
+    {{/* Single-asset: simple download button */}}
     <a href="/d/{{.Data.Token.ID}}/file" class="btn btn-primary btn-lg">Download File</a>
+    {{end}}
 
     {{if .Data.Token.MaxDownloads}}
     <p class="text-muted">Downloads: {{.Data.Token.DownloadCount}} / {{derefInt .Data.Token.MaxDownloads}}</p>
