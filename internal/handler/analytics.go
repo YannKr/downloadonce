@@ -69,9 +69,9 @@ func (h *Handler) AnalyticsExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=downloads_%s_%s.csv", start, end))
 
 	writer := csv.NewWriter(w)
-	writer.Write([]string{"Campaign", "Recipient", "Email", "Downloaded At", "IP Address"})
+	writer.Write([]string{"Campaign", "Asset", "Recipient", "Email", "Downloaded At", "IP Address"})
 	for _, e := range events {
-		writer.Write([]string{e.CampaignName, e.RecipientName, e.RecipientEmail, e.DownloadedAt.Format("2006-01-02 15:04:05"), e.IPAddress})
+		writer.Write([]string{e.CampaignName, e.AssetName, e.RecipientName, e.RecipientEmail, e.DownloadedAt.Format("2006-01-02 15:04:05"), e.IPAddress})
 	}
 	writer.Flush()
 }

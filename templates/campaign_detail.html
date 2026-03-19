@@ -67,6 +67,12 @@
     <span>{{derefInt .Data.Campaign.MaxDownloads}} per recipient</span>
   </div>
   {{end}}
+  {{if .Data.StorageEstimate}}
+  <div class="detail-item">
+    <span class="detail-label">Est. Storage</span>
+    <span>{{.Data.StorageEstimate}}</span>
+  </div>
+  {{end}}
 </div>
 
 {{if or .Data.Campaign.Campaign.HasPasswordProtection .Data.Campaign.Campaign.HasIPAllowlist .Data.Campaign.Campaign.HasAccessWindow .Data.Campaign.Campaign.RequireEmailVerify}}
@@ -101,6 +107,30 @@
       <td>{{$asset.OriginalName}}</td>
       <td>{{$asset.AssetType}}</td>
       <td>{{formatBytes $asset.FileSize}}</td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+{{end}}
+
+{{if .Data.AssetAnalytics}}
+<h2>Downloads by Asset</h2>
+<table>
+  <thead>
+    <tr>
+      <th>Asset</th>
+      <th>Type</th>
+      <th>Downloads</th>
+      <th>Last Download</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{range .Data.AssetAnalytics}}
+    <tr>
+      <td>{{.AssetName}}</td>
+      <td>{{.AssetType}}</td>
+      <td>{{.Downloads}}</td>
+      <td>{{formatTimePtr .LastDownload}}</td>
     </tr>
     {{end}}
   </tbody>

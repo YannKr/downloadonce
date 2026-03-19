@@ -48,6 +48,8 @@ type campaignDetailData struct {
 	Jobs                map[string]model.Job // keyed by token_id
 	BaseURL             string
 	AvailableRecipients []model.Recipient
+	AssetAnalytics      []db.AssetAnalytics  // per-asset download breakdown
+	StorageEstimate     string               // human-readable storage estimate
 }
 
 func (h *Handler) CampaignList(w http.ResponseWriter, r *http.Request) {
@@ -337,6 +339,20 @@ func (h *Handler) CampaignDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Per-asset analytics (for multi-asset campaigns)
+	assetAnalytics, _ := db.AssetAnalyticsByCampaign(h.DB, id)
+
+	// Storage estimate: sum of asset sizes * recipient count * compression factor
+	var totalAssetBytes int64
+	for _, a := range campaignAssets {
+		totalAssetBytes += a.FileSize
+	}
+	if totalAssetBytes == 0 && primaryAsset != nil {
+		totalAssetBytes = primaryAsset.FileSize
+	}
+	estimatedBytes := int64(float64(totalAssetBytes) * float64(len(tokens)) * h.Cfg.WMCompressionFactor)
+	storageEstimate := formatStorageEstimate(estimatedBytes)
+
 	h.renderAuth(w, r, "campaign_detail.html", cs.Name, campaignDetailData{
 		Campaign:            *cs,
 		Asset:               *primaryAsset,
@@ -345,6 +361,8 @@ func (h *Handler) CampaignDetail(w http.ResponseWriter, r *http.Request) {
 		Jobs:                jobMap,
 		BaseURL:             h.Cfg.BaseURL,
 		AvailableRecipients: available,
+		AssetAnalytics:      assetAnalytics,
+		StorageEstimate:     storageEstimate,
 	})
 }
 
@@ -712,4 +730,20 @@ func (h *Handler) CampaignArchive(w http.ResponseWriter, r *http.Request) {
 	db.InsertAuditLog(h.DB, accountID, "campaign_archived", "campaign", id, campaign.Name, r.RemoteAddr)
 	setFlash(w, "Campaign archived.")
 	http.Redirect(w, r, "/campaigns", http.StatusSeeOther)
+}
+
+func formatStorageEstimate(bytes int64) string {
+	if bytes <= 0 {
+		return ""
+	}
+	switch {
+	case bytes >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(bytes)/float64(1<<30))
+	case bytes >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(bytes)/float64(1<<20))
+	case bytes >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(bytes)/float64(1<<10))
+	default:
+		return fmt.Sprintf("%d B", bytes)
+	}
 }
