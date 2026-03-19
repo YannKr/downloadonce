@@ -10,31 +10,53 @@ import (
 )
 
 func CreateCampaign(database *sql.DB, c *model.Campaign) error {
-	var expiresAt *string
+	var expiresAt, accessStart, accessEnd *string
 	if c.ExpiresAt != nil {
 		s := c.ExpiresAt.UTC().Format(time.RFC3339)
 		expiresAt = &s
 	}
+	if c.AccessStart != nil {
+		s := c.AccessStart.UTC().Format(time.RFC3339)
+		accessStart = &s
+	}
+	if c.AccessEnd != nil {
+		s := c.AccessEnd.UTC().Format(time.RFC3339)
+		accessEnd = &s
+	}
 	_, err := database.Exec(
-		`INSERT INTO campaigns (id, account_id, asset_id, name, max_downloads, expires_at, visible_wm, invisible_wm, state)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO campaigns (id, account_id, asset_id, name, max_downloads, expires_at,
+		  visible_wm, invisible_wm, state, download_password_hash, ip_allowlist,
+		  access_start, access_end, require_email_verify)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.AccountID, c.AssetID, c.Name, c.MaxDownloads, expiresAt,
 		boolToInt(c.VisibleWM), boolToInt(c.InvisibleWM), c.State,
+		nilIfEmpty(c.DownloadPasswordHash), nilIfEmpty(c.IPAllowlist),
+		accessStart, accessEnd, boolToInt(c.RequireEmailVerify),
 	)
 	return err
 }
 
+func nilIfEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 func GetCampaign(database *sql.DB, id string) (*model.Campaign, error) {
 	c := &model.Campaign{}
-	var visibleWM, invisibleWM int
-	var expiresAt, publishedAt *string
+	var visibleWM, invisibleWM, requireEmailVerify int
+	var expiresAt, publishedAt, accessStart, accessEnd *string
+	var passwordHash, ipAllowlist *string
 	var createdAt SQLiteTime
 	err := database.QueryRow(
 		`SELECT id, account_id, asset_id, name, max_downloads, expires_at,
-		  visible_wm, invisible_wm, state, created_at, published_at
+		  visible_wm, invisible_wm, state, created_at, published_at,
+		  download_password_hash, ip_allowlist, access_start, access_end, require_email_verify
 		 FROM campaigns WHERE id = ?`, id,
 	).Scan(&c.ID, &c.AccountID, &c.AssetID, &c.Name, &c.MaxDownloads, &expiresAt,
-		&visibleWM, &invisibleWM, &c.State, &createdAt, &publishedAt)
+		&visibleWM, &invisibleWM, &c.State, &createdAt, &publishedAt,
+		&passwordHash, &ipAllowlist, &accessStart, &accessEnd, &requireEmailVerify)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -44,6 +66,13 @@ func GetCampaign(database *sql.DB, id string) (*model.Campaign, error) {
 	c.CreatedAt = createdAt.Time
 	c.VisibleWM = visibleWM != 0
 	c.InvisibleWM = invisibleWM != 0
+	c.RequireEmailVerify = requireEmailVerify != 0
+	if passwordHash != nil {
+		c.DownloadPasswordHash = *passwordHash
+	}
+	if ipAllowlist != nil {
+		c.IPAllowlist = *ipAllowlist
+	}
 	if expiresAt != nil {
 		t, _ := time.Parse(time.RFC3339, *expiresAt)
 		c.ExpiresAt = &t
@@ -51,6 +80,14 @@ func GetCampaign(database *sql.DB, id string) (*model.Campaign, error) {
 	if publishedAt != nil {
 		t, _ := time.Parse(time.RFC3339, *publishedAt)
 		c.PublishedAt = &t
+	}
+	if accessStart != nil {
+		t, _ := time.Parse(time.RFC3339, *accessStart)
+		c.AccessStart = &t
+	}
+	if accessEnd != nil {
+		t, _ := time.Parse(time.RFC3339, *accessEnd)
+		c.AccessEnd = &t
 	}
 	return c, nil
 }
@@ -229,12 +266,26 @@ func CloneCampaign(database *sql.DB, newCampaign *model.Campaign, recipientIDs [
 		expiresAt = &s
 	}
 
+	var accessStart, accessEnd *string
+	if newCampaign.AccessStart != nil {
+		s := newCampaign.AccessStart.UTC().Format(time.RFC3339)
+		accessStart = &s
+	}
+	if newCampaign.AccessEnd != nil {
+		s := newCampaign.AccessEnd.UTC().Format(time.RFC3339)
+		accessEnd = &s
+	}
+
 	_, err = tx.Exec(
-		`INSERT INTO campaigns (id, account_id, asset_id, name, max_downloads, expires_at, visible_wm, invisible_wm, state)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT')`,
+		`INSERT INTO campaigns (id, account_id, asset_id, name, max_downloads, expires_at,
+		  visible_wm, invisible_wm, state, download_password_hash, ip_allowlist,
+		  access_start, access_end, require_email_verify)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?)`,
 		newCampaign.ID, newCampaign.AccountID, newCampaign.AssetID,
 		newCampaign.Name, newCampaign.MaxDownloads, expiresAt,
 		boolToInt(newCampaign.VisibleWM), boolToInt(newCampaign.InvisibleWM),
+		nilIfEmpty(newCampaign.DownloadPasswordHash), nilIfEmpty(newCampaign.IPAllowlist),
+		accessStart, accessEnd, boolToInt(newCampaign.RequireEmailVerify),
 	)
 	if err != nil {
 		return 0, err

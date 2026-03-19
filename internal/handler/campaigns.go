@@ -29,6 +29,12 @@ type campaignNewData struct {
 	SelectedGroups   map[string]bool
 	VisibleWM        bool
 	InvisibleWM      bool
+	// Access controls
+	DownloadPassword   string
+	IPAllowlist        string
+	AccessStart        string
+	AccessEnd          string
+	RequireEmailVerify bool
 }
 
 type campaignDetailData struct {
@@ -132,9 +138,14 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 				MaxDownloads:     r.FormValue("max_downloads"),
 				ExpiresAt:        r.FormValue("expires_at"),
 				SelectedIDs:      selected,
-				SelectedGroups:   selectedGroups,
-				VisibleWM:        r.FormValue("visible_wm") == "on",
-				InvisibleWM:      r.FormValue("invisible_wm") == "on",
+				SelectedGroups:     selectedGroups,
+				VisibleWM:          r.FormValue("visible_wm") == "on",
+				InvisibleWM:        r.FormValue("invisible_wm") == "on",
+				DownloadPassword:   r.FormValue("download_password"),
+				IPAllowlist:        r.FormValue("ip_allowlist"),
+				AccessStart:        r.FormValue("access_start"),
+				AccessEnd:          r.FormValue("access_end"),
+				RequireEmailVerify: r.FormValue("require_email_verify") == "on",
 			},
 		})
 		return
@@ -157,13 +168,14 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 
 	// Use first asset as the legacy asset_id on campaigns table
 	campaign := &model.Campaign{
-		ID:          uuid.New().String(),
-		AccountID:   accountID,
-		AssetID:     validAssets[0].ID,
-		Name:        name,
-		VisibleWM:   r.FormValue("visible_wm") == "on",
-		InvisibleWM: r.FormValue("invisible_wm") == "on",
-		State:       "DRAFT",
+		ID:                 uuid.New().String(),
+		AccountID:          accountID,
+		AssetID:            validAssets[0].ID,
+		Name:               name,
+		VisibleWM:          r.FormValue("visible_wm") == "on",
+		InvisibleWM:        r.FormValue("invisible_wm") == "on",
+		RequireEmailVerify: r.FormValue("require_email_verify") == "on",
+		State:              "DRAFT",
 	}
 
 	if maxDL := r.FormValue("max_downloads"); maxDL != "" {
@@ -175,6 +187,34 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 	if expiry := r.FormValue("expires_at"); expiry != "" {
 		if t, err := time.Parse("2006-01-02T15:04", expiry); err == nil {
 			campaign.ExpiresAt = &t
+		}
+	}
+
+	// Access controls
+	if pw := strings.TrimSpace(r.FormValue("download_password")); pw != "" {
+		hash, err := HashDownloadPassword(pw)
+		if err != nil {
+			slog.Error("hash download password", "error", err)
+		} else {
+			campaign.DownloadPasswordHash = hash
+		}
+	}
+	if ipRaw := strings.TrimSpace(r.FormValue("ip_allowlist")); ipRaw != "" {
+		cidrJSON, err := ParseCIDRList(ipRaw)
+		if err != nil {
+			slog.Warn("invalid CIDR input", "error", err)
+		} else {
+			campaign.IPAllowlist = cidrJSON
+		}
+	}
+	if start := r.FormValue("access_start"); start != "" {
+		if t, err := time.Parse("2006-01-02T15:04", start); err == nil {
+			campaign.AccessStart = &t
+		}
+	}
+	if end := r.FormValue("access_end"); end != "" {
+		if t, err := time.Parse("2006-01-02T15:04", end); err == nil {
+			campaign.AccessEnd = &t
 		}
 	}
 
@@ -438,15 +478,20 @@ func (h *Handler) CampaignClone(w http.ResponseWriter, r *http.Request) {
 	}
 
 	newCampaign := &model.Campaign{
-		ID:          uuid.New().String(),
-		AccountID:   accountID,
-		AssetID:     assetID,
-		Name:        name,
-		MaxDownloads: src.MaxDownloads,
-		ExpiresAt:   newExpiry,
-		VisibleWM:   src.VisibleWM,
-		InvisibleWM: src.InvisibleWM,
-		State:       "DRAFT",
+		ID:                   uuid.New().String(),
+		AccountID:            accountID,
+		AssetID:              assetID,
+		Name:                 name,
+		MaxDownloads:         src.MaxDownloads,
+		ExpiresAt:            newExpiry,
+		VisibleWM:            src.VisibleWM,
+		InvisibleWM:          src.InvisibleWM,
+		State:                "DRAFT",
+		DownloadPasswordHash: src.DownloadPasswordHash,
+		IPAllowlist:          src.IPAllowlist,
+		AccessStart:          src.AccessStart,
+		AccessEnd:            src.AccessEnd,
+		RequireEmailVerify:   src.RequireEmailVerify,
 	}
 
 	skipped, err := db.CloneCampaign(h.DB, newCampaign, recipientIDs, id)

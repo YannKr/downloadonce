@@ -109,6 +109,16 @@ func (h *Handler) DownloadPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	campaign, _ := db.GetCampaign(h.DB, token.CampaignID)
+
+	// Enforce access controls (IP allowlist, time window, password, OTP)
+	if result := h.checkAccessControls(r, token, campaign); result != nil {
+		h.render(w, r, result.ShowPage, PageData{
+			Title: "Access Restricted",
+			Data:  result.PageData,
+		})
+		return
+	}
+
 	recipient, _ := db.GetRecipient(h.DB, token.RecipientID)
 
 	// Load campaign assets
@@ -160,6 +170,12 @@ func (h *Handler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	campaign, _ := db.GetCampaign(h.DB, token.CampaignID)
+
+	// Enforce access controls on file downloads too
+	if result := h.checkAccessControls(r, token, campaign); result != nil {
+		http.Error(w, result.Message, http.StatusForbidden)
+		return
+	}
 
 	// For multi-asset campaigns, check if we have per-asset files
 	assets, _ := db.ListCampaignAssets(h.DB, token.CampaignID)
@@ -216,6 +232,11 @@ func (h *Handler) DownloadAssetFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	campaign, _ := db.GetCampaign(h.DB, token.CampaignID)
+
+	if result := h.checkAccessControls(r, token, campaign); result != nil {
+		http.Error(w, result.Message, http.StatusForbidden)
+		return
+	}
 	assets, _ := db.ListCampaignAssets(h.DB, token.CampaignID)
 
 	// Fallback for legacy single-asset campaigns
@@ -256,6 +277,12 @@ func (h *Handler) DownloadZip(w http.ResponseWriter, r *http.Request) {
 	}
 
 	campaign, _ := db.GetCampaign(h.DB, token.CampaignID)
+
+	if result := h.checkAccessControls(r, token, campaign); result != nil {
+		http.Error(w, result.Message, http.StatusForbidden)
+		return
+	}
+
 	assets, _ := db.ListCampaignAssets(h.DB, token.CampaignID)
 
 	if len(assets) == 0 {

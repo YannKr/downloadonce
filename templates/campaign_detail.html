@@ -69,6 +69,20 @@
   {{end}}
 </div>
 
+{{if or .Data.Campaign.Campaign.HasPasswordProtection .Data.Campaign.Campaign.HasIPAllowlist .Data.Campaign.Campaign.HasAccessWindow .Data.Campaign.Campaign.RequireEmailVerify}}
+<div class="detail-grid" style="margin-top:0.5rem;">
+  <div class="detail-item" style="grid-column:1/-1;">
+    <span class="detail-label">Access Controls</span>
+    <span>
+      {{if .Data.Campaign.Campaign.HasPasswordProtection}}<span class="badge badge-info">Password</span> {{end}}
+      {{if .Data.Campaign.Campaign.HasIPAllowlist}}<span class="badge badge-info">IP Restriction</span> {{end}}
+      {{if .Data.Campaign.Campaign.HasAccessWindow}}<span class="badge badge-info">Time Window</span> {{end}}
+      {{if .Data.Campaign.Campaign.RequireEmailVerify}}<span class="badge badge-info">Email OTP</span> {{end}}
+    </span>
+  </div>
+</div>
+{{end}}
+
 {{if gt (len .Data.Assets) 1}}
 <h2>Campaign Assets</h2>
 <table>

@@ -15,6 +15,15 @@ func InsertDownloadEvent(database *sql.DB, e *model.DownloadEvent) error {
 	return err
 }
 
+func InsertDownloadEventWithType(database *sql.DB, e *model.DownloadEvent, eventType string) error {
+	_, err := database.Exec(
+		`INSERT INTO download_events (id, token_id, campaign_id, recipient_id, asset_id, ip_address, user_agent, event_type)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ID, e.TokenID, e.CampaignID, e.RecipientID, e.AssetID, e.IPAddress, e.UserAgent, eventType,
+	)
+	return err
+}
+
 func ListDownloadEventsByToken(database *sql.DB, tokenID string) ([]model.DownloadEvent, error) {
 	rows, err := database.Query(
 		`SELECT id, token_id, campaign_id, recipient_id, asset_id, ip_address, user_agent, downloaded_at

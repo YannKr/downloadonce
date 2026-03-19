@@ -1,0 +1,27 @@
+{{define "content"}}
+<div class="download-page">
+  <h1>Access Restricted</h1>
+
+  <div class="download-card">
+    <div class="fingerprint-notice" style="margin-bottom:1.5rem;background:var(--error-bg,#fee);border-color:var(--error-border,#fcc);">
+      {{.Data.Reason}}
+    </div>
+
+    {{if .Data.ClientIP}}
+    <p class="text-muted">Your IP address: {{.Data.ClientIP}}</p>
+    {{end}}
+
+    {{if and .Data.AccessStart .Data.AccessEnd}}
+    <p class="text-muted">Access window: {{formatTimePtr .Data.AccessStart}} &mdash; {{formatTimePtr .Data.AccessEnd}}</p>
+    {{else if .Data.AccessStart}}
+    <p class="text-muted">Available from: {{formatTimePtr .Data.AccessStart}}</p>
+    {{else if .Data.AccessEnd}}
+    <p class="text-muted">Available until: {{formatTimePtr .Data.AccessEnd}}</p>
+    {{end}}
+
+    <p class="text-muted" style="margin-top:1.5rem;">
+      Contact the sender if you believe this is an error.
+    </p>
+  </div>
+</div>
+{{end}}

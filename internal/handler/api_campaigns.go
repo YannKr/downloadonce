@@ -14,22 +14,27 @@ import (
 )
 
 type apiCampaign struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	AssetID         string   `json:"asset_id"`
-	AssetIDs        []string `json:"asset_ids,omitempty"`
-	State           string   `json:"state"`
-	MaxDownloads    *int     `json:"max_downloads"`
-	ExpiresAt       *string  `json:"expires_at"`
-	VisibleWM       bool     `json:"visible_wm"`
-	InvisibleWM     bool     `json:"invisible_wm"`
-	JobsTotal       int      `json:"jobs_total"`
-	JobsCompleted   int      `json:"jobs_completed"`
-	JobsFailed      int      `json:"jobs_failed"`
-	RecipientCount  int      `json:"recipient_count"`
-	DownloadedCount int      `json:"downloaded_count"`
-	CreatedAt       string   `json:"created_at"`
-	PublishedAt     *string  `json:"published_at"`
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	AssetID            string   `json:"asset_id"`
+	AssetIDs           []string `json:"asset_ids,omitempty"`
+	State              string   `json:"state"`
+	MaxDownloads       *int     `json:"max_downloads"`
+	ExpiresAt          *string  `json:"expires_at"`
+	VisibleWM          bool     `json:"visible_wm"`
+	InvisibleWM        bool     `json:"invisible_wm"`
+	HasPassword        bool     `json:"has_password"`
+	HasIPAllowlist     bool     `json:"has_ip_allowlist"`
+	AccessStart        *string  `json:"access_start,omitempty"`
+	AccessEnd          *string  `json:"access_end,omitempty"`
+	RequireEmailVerify bool     `json:"require_email_verify"`
+	JobsTotal          int      `json:"jobs_total"`
+	JobsCompleted      int      `json:"jobs_completed"`
+	JobsFailed         int      `json:"jobs_failed"`
+	RecipientCount     int      `json:"recipient_count"`
+	DownloadedCount    int      `json:"downloaded_count"`
+	CreatedAt          string   `json:"created_at"`
+	PublishedAt         *string  `json:"published_at"`
 }
 
 type apiToken struct {
@@ -50,19 +55,22 @@ type apiToken struct {
 
 func campaignToAPI(c *model.Campaign, jobsTotal, jobsCompleted, jobsFailed, recipientCount, downloadedCount int) apiCampaign {
 	ac := apiCampaign{
-		ID:              c.ID,
-		Name:            c.Name,
-		AssetID:         c.AssetID,
-		State:           c.State,
-		MaxDownloads:    c.MaxDownloads,
-		VisibleWM:       c.VisibleWM,
-		InvisibleWM:     c.InvisibleWM,
-		JobsTotal:       jobsTotal,
-		JobsCompleted:   jobsCompleted,
-		JobsFailed:      jobsFailed,
-		RecipientCount:  recipientCount,
-		DownloadedCount: downloadedCount,
-		CreatedAt:       c.CreatedAt.UTC().Format(time.RFC3339),
+		ID:                 c.ID,
+		Name:               c.Name,
+		AssetID:            c.AssetID,
+		State:              c.State,
+		MaxDownloads:       c.MaxDownloads,
+		VisibleWM:          c.VisibleWM,
+		InvisibleWM:        c.InvisibleWM,
+		HasPassword:        c.HasPasswordProtection(),
+		HasIPAllowlist:     c.HasIPAllowlist(),
+		RequireEmailVerify: c.RequireEmailVerify,
+		JobsTotal:          jobsTotal,
+		JobsCompleted:      jobsCompleted,
+		JobsFailed:         jobsFailed,
+		RecipientCount:     recipientCount,
+		DownloadedCount:    downloadedCount,
+		CreatedAt:          c.CreatedAt.UTC().Format(time.RFC3339),
 	}
 	if c.ExpiresAt != nil {
 		s := c.ExpiresAt.UTC().Format(time.RFC3339)
@@ -71,6 +79,14 @@ func campaignToAPI(c *model.Campaign, jobsTotal, jobsCompleted, jobsFailed, reci
 	if c.PublishedAt != nil {
 		s := c.PublishedAt.UTC().Format(time.RFC3339)
 		ac.PublishedAt = &s
+	}
+	if c.AccessStart != nil {
+		s := c.AccessStart.UTC().Format(time.RFC3339)
+		ac.AccessStart = &s
+	}
+	if c.AccessEnd != nil {
+		s := c.AccessEnd.UTC().Format(time.RFC3339)
+		ac.AccessEnd = &s
 	}
 	return ac
 }
@@ -105,15 +121,20 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 	accountID := auth.AccountFromContext(r.Context())
 
 	var body struct {
-		Name         string   `json:"name"`
-		AssetID      string   `json:"asset_id"`
-		AssetIDs     []string `json:"asset_ids"`
-		RecipientIDs []string `json:"recipient_ids"`
-		MaxDownloads *int     `json:"max_downloads"`
-		ExpiresAt    string   `json:"expires_at"`
-		VisibleWM    bool     `json:"visible_wm"`
-		InvisibleWM  bool     `json:"invisible_wm"`
-		AutoPublish  bool     `json:"auto_publish"`
+		Name               string   `json:"name"`
+		AssetID            string   `json:"asset_id"`
+		AssetIDs           []string `json:"asset_ids"`
+		RecipientIDs       []string `json:"recipient_ids"`
+		MaxDownloads       *int     `json:"max_downloads"`
+		ExpiresAt          string   `json:"expires_at"`
+		VisibleWM          bool     `json:"visible_wm"`
+		InvisibleWM        bool     `json:"invisible_wm"`
+		AutoPublish        bool     `json:"auto_publish"`
+		DownloadPassword   string   `json:"download_password"`
+		IPAllowlist        []string `json:"ip_allowlist"`
+		AccessStart        string   `json:"access_start"`
+		AccessEnd          string   `json:"access_end"`
+		RequireEmailVerify bool     `json:"require_email_verify"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		renderJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON body")
@@ -154,14 +175,15 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	campaign := &model.Campaign{
-		ID:           uuid.New().String(),
-		AccountID:    accountID,
-		AssetID:      validAssets[0].ID,
-		Name:         body.Name,
-		MaxDownloads: body.MaxDownloads,
-		VisibleWM:    body.VisibleWM,
-		InvisibleWM:  body.InvisibleWM,
-		State:        "DRAFT",
+		ID:                 uuid.New().String(),
+		AccountID:          accountID,
+		AssetID:            validAssets[0].ID,
+		Name:               body.Name,
+		MaxDownloads:       body.MaxDownloads,
+		VisibleWM:          body.VisibleWM,
+		InvisibleWM:        body.InvisibleWM,
+		RequireEmailVerify: body.RequireEmailVerify,
+		State:              "DRAFT",
 	}
 
 	if body.ExpiresAt != "" {
@@ -171,6 +193,36 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		campaign.ExpiresAt = &t
+	}
+
+	// Access controls
+	if body.DownloadPassword != "" {
+		hash, err := HashDownloadPassword(body.DownloadPassword)
+		if err != nil {
+			slog.Error("api hash download password", "error", err)
+		} else {
+			campaign.DownloadPasswordHash = hash
+		}
+	}
+	if len(body.IPAllowlist) > 0 {
+		data, _ := json.Marshal(body.IPAllowlist)
+		campaign.IPAllowlist = string(data)
+	}
+	if body.AccessStart != "" {
+		t, err := time.Parse(time.RFC3339, body.AccessStart)
+		if err != nil {
+			renderJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid access_start format, use RFC3339")
+			return
+		}
+		campaign.AccessStart = &t
+	}
+	if body.AccessEnd != "" {
+		t, err := time.Parse(time.RFC3339, body.AccessEnd)
+		if err != nil {
+			renderJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid access_end format, use RFC3339")
+			return
+		}
+		campaign.AccessEnd = &t
 	}
 
 	if err := db.CreateCampaign(h.DB, campaign); err != nil {

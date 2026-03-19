@@ -94,6 +94,7 @@ func (h *Handler) Routes(staticFS fs.FS, authRL *RateLimiter) chi.Router {
 	r.Get("/d/{token}/file", h.DownloadFile)
 	r.Get("/d/{token}/{assetIdx}/file", h.DownloadAssetFile)
 	r.Get("/d/{token}/zip", h.DownloadZip)
+	r.Post("/d/{token}/verify-password", h.VerifyDownloadPassword)
 	r.Get("/d/{token}/events", h.TokenSSE)
 
 	r.Group(func(r chi.Router) {

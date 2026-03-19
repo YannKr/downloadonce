@@ -45,17 +45,37 @@ type Recipient struct {
 }
 
 type Campaign struct {
-	ID           string
-	AccountID    string
-	AssetID      string
-	Name         string
-	MaxDownloads *int
-	ExpiresAt    *time.Time
-	VisibleWM    bool
-	InvisibleWM  bool
-	State        string
-	CreatedAt    time.Time
-	PublishedAt  *time.Time
+	ID                   string
+	AccountID            string
+	AssetID              string
+	Name                 string
+	MaxDownloads         *int
+	ExpiresAt            *time.Time
+	VisibleWM            bool
+	InvisibleWM          bool
+	State                string
+	CreatedAt            time.Time
+	PublishedAt          *time.Time
+	DownloadPasswordHash string     // bcrypt hash of download password (empty = no password)
+	IPAllowlist          string     // JSON array of CIDR strings (empty = no restriction)
+	AccessStart          *time.Time // access window start (nil = no start restriction)
+	AccessEnd            *time.Time // access window end (nil = no end restriction)
+	RequireEmailVerify   bool
+}
+
+// HasPasswordProtection returns true if this campaign requires a password to download.
+func (c *Campaign) HasPasswordProtection() bool {
+	return c.DownloadPasswordHash != ""
+}
+
+// HasIPAllowlist returns true if this campaign restricts downloads by IP.
+func (c *Campaign) HasIPAllowlist() bool {
+	return c.IPAllowlist != "" && c.IPAllowlist != "[]"
+}
+
+// HasAccessWindow returns true if this campaign has a time-window restriction.
+func (c *Campaign) HasAccessWindow() bool {
+	return c.AccessStart != nil || c.AccessEnd != nil
 }
 
 type CampaignSummary struct {
@@ -210,4 +230,14 @@ type GroupBadge struct {
 type RecipientWithGroups struct {
 	Recipient
 	Groups []GroupBadge
+}
+
+type DownloadOTP struct {
+	ID        string
+	TokenID   string
+	CodeHash  string
+	Email     string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	UsedAt    *time.Time
 }
