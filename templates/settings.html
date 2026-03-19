@@ -126,4 +126,54 @@
 {{else}}
 <p>SMTP is <span class="badge badge-gray">not configured</span>. Set <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, <code>SMTP_USER</code>, <code>SMTP_PASS</code>, and <code>SMTP_FROM</code> environment variables to enable email delivery.</p>
 {{end}}
+
+<hr>
+
+<h2>Download Page Branding</h2>
+<p class="text-muted">Customize the appearance of download pages that recipients see.</p>
+
+<div style="display:flex;gap:2rem;flex-wrap:wrap;">
+  <div style="flex:1;min-width:300px;">
+    <form method="POST" action="/settings/branding" style="margin-bottom:1rem">
+      {{.CSRFField}}
+      <div class="form-group">
+        <label for="brand_name">Organization Name</label>
+        <input type="text" id="brand_name" name="brand_name" placeholder="Your company name" value="{{.Data.BrandName}}">
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="brand_color">Primary Color</label>
+          <input type="color" id="brand_color" name="brand_color" value="{{.Data.BrandColor}}" style="height:38px;width:80px;padding:2px;">
+        </div>
+        <div class="form-group">
+          <label for="brand_accent">Accent Color</label>
+          <input type="color" id="brand_accent" name="brand_accent" value="{{.Data.BrandAccent}}" style="height:38px;width:80px;padding:2px;">
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="brand_footer">Footer Text</label>
+        <input type="text" id="brand_footer" name="brand_footer" value="{{.Data.BrandFooter}}" placeholder="Powered by DownloadOnce">
+      </div>
+      <button type="submit" class="btn btn-primary">Save Branding</button>
+    </form>
+
+    <form method="POST" action="/settings/branding/logo" enctype="multipart/form-data" style="margin-bottom:1rem">
+      {{.CSRFField}}
+      <div class="form-group">
+        <label>Logo</label>
+        <input type="file" name="logo" accept="image/png,image/jpeg,image/svg+xml">
+        <small class="text-muted">PNG, JPEG, or SVG. Max 500KB. Displayed at max 200px wide.</small>
+      </div>
+      <button type="submit" class="btn btn-secondary">Upload Logo</button>
+      {{if .Data.HasBrandLogo}}
+      </form>
+      <form method="POST" action="/settings/branding/logo/delete" style="display:inline">
+        {{.CSRFField}}
+        <button type="submit" class="btn btn-sm btn-danger" onclick="return confirm('Remove logo?')">Remove Logo</button>
+      </form>
+      {{else}}
+      </form>
+      {{end}}
+  </div>
+</div>
 {{end}}

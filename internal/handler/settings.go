@@ -20,6 +20,12 @@ type settingsData struct {
 	NotifyOnDownload    bool
 	WebhookLastDelivery map[string]*model.WebhookDelivery
 	ExhaustedDeliveries int
+	// Branding
+	BrandColor   string
+	BrandAccent  string
+	BrandName    string
+	BrandFooter  string
+	HasBrandLogo bool
 }
 
 func (h *Handler) SettingsPage(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +42,23 @@ func (h *Handler) SettingsPage(w http.ResponseWriter, r *http.Request) {
 	lastDelivery, _ := db.GetLastDeliveryPerWebhook(h.DB, accountID)
 	exhausted, _ := db.CountExhaustedDeliveriesLast24h(h.DB, accountID)
 
+	brandColor := "#1a1a2e"
+	brandAccent := "#4361ee"
+	brandName := ""
+	brandFooter := "Powered by DownloadOnce"
+	hasBrandLogo := false
+	if account != nil {
+		if account.BrandColor != "" {
+			brandColor = account.BrandColor
+		}
+		if account.BrandAccent != "" {
+			brandAccent = account.BrandAccent
+		}
+		brandName = account.BrandName
+		brandFooter = account.BrandFooter
+		hasBrandLogo = account.BrandLogoPath != ""
+	}
+
 	h.renderAuth(w, r, "settings.html", "Settings", settingsData{
 		APIKeys:             keys,
 		Webhooks:            webhooks,
@@ -43,6 +66,11 @@ func (h *Handler) SettingsPage(w http.ResponseWriter, r *http.Request) {
 		NotifyOnDownload:    notifyOn,
 		WebhookLastDelivery: lastDelivery,
 		ExhaustedDeliveries: exhausted,
+		BrandColor:          brandColor,
+		BrandAccent:         brandAccent,
+		BrandName:           brandName,
+		BrandFooter:         brandFooter,
+		HasBrandLogo:        hasBrandLogo,
 	})
 }
 

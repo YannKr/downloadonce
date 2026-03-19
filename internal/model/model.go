@@ -3,14 +3,29 @@ package model
 import "time"
 
 type Account struct {
-	ID                string
-	Email             string
-	Name              string
-	PasswordHash      string
-	Role              string
-	Enabled           bool
-	NotifyOnDownload  bool
-	CreatedAt         time.Time
+	ID               string
+	Email            string
+	Name             string
+	PasswordHash     string
+	Role             string
+	Enabled          bool
+	NotifyOnDownload bool
+	CreatedAt        time.Time
+	BrandLogoPath    string // path to logo file under data/branding/
+	BrandColor       string // hex color for header/buttons
+	BrandAccent      string // hex color for links/accents
+	BrandName        string // display name on download pages
+	BrandFooter      string // footer text on download pages
+}
+
+// BrandingData provides branding info for download page templates.
+type BrandingData struct {
+	LogoURL string // "/branding/{account_id}/logo" or empty
+	Color   string // hex color
+	Accent  string // hex color
+	Name    string // org name
+	Footer  string // footer text
+	Message string // campaign-specific message
 }
 
 type Session struct {
@@ -62,6 +77,7 @@ type Campaign struct {
 	AccessStart          *time.Time // access window start (nil = no start restriction)
 	AccessEnd            *time.Time // access window end (nil = no end restriction)
 	RequireEmailVerify   bool
+	CampaignMessage      string // custom message shown to recipients
 }
 
 // HasPasswordProtection returns true if this campaign requires a password to download.

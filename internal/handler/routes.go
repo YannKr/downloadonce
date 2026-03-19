@@ -90,6 +90,7 @@ func (h *Handler) Routes(staticFS fs.FS, authRL *RateLimiter) chi.Router {
 		r.Post("/reset-password", h.ResetPasswordSubmit)
 	})
 
+	r.Get("/branding/{accountID}/logo", h.ServeBrandLogo)
 	r.Get("/d/{token}", h.DownloadPage)
 	r.Get("/d/{token}/file", h.DownloadFile)
 	r.Get("/d/{token}/{assetIdx}/file", h.DownloadAssetFile)
@@ -152,6 +153,9 @@ func (h *Handler) Routes(staticFS fs.FS, authRL *RateLimiter) chi.Router {
 
 		r.Get("/settings", h.SettingsPage)
 		r.Post("/settings/notify", h.NotifyOnDownloadUpdate)
+		r.Post("/settings/branding", h.BrandingUpdate)
+		r.Post("/settings/branding/logo", h.BrandingLogoUpload)
+		r.Post("/settings/branding/logo/delete", h.BrandingLogoDelete)
 		r.Post("/settings/apikeys", h.APIKeyCreate)
 		r.Post("/settings/apikeys/{id}/delete", h.APIKeyDelete)
 		r.Post("/settings/webhooks", h.WebhookCreate)

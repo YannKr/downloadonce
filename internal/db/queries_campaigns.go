@@ -26,12 +26,13 @@ func CreateCampaign(database *sql.DB, c *model.Campaign) error {
 	_, err := database.Exec(
 		`INSERT INTO campaigns (id, account_id, asset_id, name, max_downloads, expires_at,
 		  visible_wm, invisible_wm, state, download_password_hash, ip_allowlist,
-		  access_start, access_end, require_email_verify)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		  access_start, access_end, require_email_verify, campaign_message)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.AccountID, c.AssetID, c.Name, c.MaxDownloads, expiresAt,
 		boolToInt(c.VisibleWM), boolToInt(c.InvisibleWM), c.State,
 		nilIfEmpty(c.DownloadPasswordHash), nilIfEmpty(c.IPAllowlist),
 		accessStart, accessEnd, boolToInt(c.RequireEmailVerify),
+		nilIfEmpty(c.CampaignMessage),
 	)
 	return err
 }
@@ -49,14 +50,17 @@ func GetCampaign(database *sql.DB, id string) (*model.Campaign, error) {
 	var expiresAt, publishedAt, accessStart, accessEnd *string
 	var passwordHash, ipAllowlist *string
 	var createdAt SQLiteTime
+	var campaignMessage *string
 	err := database.QueryRow(
 		`SELECT id, account_id, asset_id, name, max_downloads, expires_at,
 		  visible_wm, invisible_wm, state, created_at, published_at,
-		  download_password_hash, ip_allowlist, access_start, access_end, require_email_verify
+		  download_password_hash, ip_allowlist, access_start, access_end, require_email_verify,
+		  campaign_message
 		 FROM campaigns WHERE id = ?`, id,
 	).Scan(&c.ID, &c.AccountID, &c.AssetID, &c.Name, &c.MaxDownloads, &expiresAt,
 		&visibleWM, &invisibleWM, &c.State, &createdAt, &publishedAt,
-		&passwordHash, &ipAllowlist, &accessStart, &accessEnd, &requireEmailVerify)
+		&passwordHash, &ipAllowlist, &accessStart, &accessEnd, &requireEmailVerify,
+		&campaignMessage)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -88,6 +92,9 @@ func GetCampaign(database *sql.DB, id string) (*model.Campaign, error) {
 	if accessEnd != nil {
 		t, _ := time.Parse(time.RFC3339, *accessEnd)
 		c.AccessEnd = &t
+	}
+	if campaignMessage != nil {
+		c.CampaignMessage = *campaignMessage
 	}
 	return c, nil
 }
@@ -279,13 +286,14 @@ func CloneCampaign(database *sql.DB, newCampaign *model.Campaign, recipientIDs [
 	_, err = tx.Exec(
 		`INSERT INTO campaigns (id, account_id, asset_id, name, max_downloads, expires_at,
 		  visible_wm, invisible_wm, state, download_password_hash, ip_allowlist,
-		  access_start, access_end, require_email_verify)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?)`,
+		  access_start, access_end, require_email_verify, campaign_message)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?, ?)`,
 		newCampaign.ID, newCampaign.AccountID, newCampaign.AssetID,
 		newCampaign.Name, newCampaign.MaxDownloads, expiresAt,
 		boolToInt(newCampaign.VisibleWM), boolToInt(newCampaign.InvisibleWM),
 		nilIfEmpty(newCampaign.DownloadPasswordHash), nilIfEmpty(newCampaign.IPAllowlist),
 		accessStart, accessEnd, boolToInt(newCampaign.RequireEmailVerify),
+		nilIfEmpty(newCampaign.CampaignMessage),
 	)
 	if err != nil {
 		return 0, err

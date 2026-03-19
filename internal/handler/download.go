@@ -27,6 +27,7 @@ type downloadPageData struct {
 	Recipient *model.Recipient
 	Token     *model.DownloadToken
 	BaseURL   string
+	Branding  model.BrandingData
 }
 
 func (h *Handler) DownloadPage(w http.ResponseWriter, r *http.Request) {
@@ -132,6 +133,10 @@ func (h *Handler) DownloadPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Load branding from campaign owner's account
+	owner, _ := db.GetAccountByID(h.DB, campaign.AccountID)
+	branding := BuildBrandingData(owner, campaign)
+
 	h.render(w, r, "download.html", PageData{
 		Title: campaign.Name,
 		Data: downloadPageData{
@@ -141,6 +146,7 @@ func (h *Handler) DownloadPage(w http.ResponseWriter, r *http.Request) {
 			Recipient: recipient,
 			Token:     token,
 			BaseURL:   h.Cfg.BaseURL,
+			Branding:  branding,
 		},
 	})
 }

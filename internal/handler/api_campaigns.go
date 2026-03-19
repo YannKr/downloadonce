@@ -136,6 +136,7 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 		AccessStart        string   `json:"access_start"`
 		AccessEnd          string   `json:"access_end"`
 		RequireEmailVerify bool     `json:"require_email_verify"`
+		CampaignMessage    string   `json:"campaign_message"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		renderJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON body")
@@ -184,6 +185,7 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 		VisibleWM:          body.VisibleWM,
 		InvisibleWM:        body.InvisibleWM,
 		RequireEmailVerify: body.RequireEmailVerify,
+		CampaignMessage:    body.CampaignMessage,
 		State:              "DRAFT",
 	}
 

@@ -111,6 +111,12 @@
     </div>
   </div>
 
+  <div class="form-group">
+    <label for="campaign_message">Message to Recipients (optional)</label>
+    <textarea id="campaign_message" name="campaign_message" rows="2" placeholder="e.g. This screener is confidential. Please do not share.">{{.Data.CampaignMessage}}</textarea>
+    <small class="text-muted">Shown on the download page above the download button.</small>
+  </div>
+
   <details class="form-group" style="margin-bottom:1.5rem;">
     <summary style="cursor:pointer;font-weight:600;">Access Controls (optional)</summary>
     <div style="padding:0.75rem 0;">

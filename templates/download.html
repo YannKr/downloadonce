@@ -1,8 +1,34 @@
 {{define "content"}}
-<div class="download-page">
+{{if .Data.Branding.Color}}
+<style>
+  :root {
+    --brand-color: {{.Data.Branding.Color}};
+    --brand-accent: {{.Data.Branding.Accent}};
+  }
+  .brand-header { background: var(--brand-color); color: #fff; padding: 1rem 1.5rem; display: flex; align-items: center; gap: 1rem; border-radius: 8px 8px 0 0; }
+  .brand-header img { max-height: 40px; max-width: 200px; }
+  .brand-header .brand-name { font-size: 1.1rem; font-weight: 600; }
+  .branded .btn-primary { background: var(--brand-accent); border-color: var(--brand-accent); }
+  .branded .btn-primary:hover { filter: brightness(1.1); }
+  .brand-footer { text-align: center; color: var(--text-muted, #888); font-size: 0.8rem; margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--border, #ddd); }
+  .campaign-message { background: var(--bg-muted, #f5f5f5); padding: 0.75rem 1rem; border-radius: 6px; margin-bottom: 1rem; font-style: italic; }
+</style>
+{{end}}
+<div class="download-page branded">
+  {{if or .Data.Branding.LogoURL .Data.Branding.Name}}
+  <div class="brand-header">
+    {{if .Data.Branding.LogoURL}}<img src="{{.Data.Branding.LogoURL}}" alt="{{.Data.Branding.Name}}">{{end}}
+    {{if .Data.Branding.Name}}<span class="brand-name">{{.Data.Branding.Name}}</span>{{end}}
+  </div>
+  {{end}}
+
   <h1>{{.Data.Campaign.Name}}</h1>
 
   <div class="download-card">
+    {{if .Data.Branding.Message}}
+    <div class="campaign-message">{{.Data.Branding.Message}}</div>
+    {{end}}
+
     <div class="download-info">
       <p>Prepared for: <strong>{{.Data.Recipient.Name}}</strong></p>
       {{if gt (len .Data.Assets) 1}}
@@ -27,7 +53,6 @@
     </div>
 
     {{if gt (len .Data.Assets) 1}}
-    {{/* Multi-asset: show file list with individual downloads */}}
     <table style="width:100%;margin-bottom:1rem;">
       <thead>
         <tr>
@@ -50,7 +75,6 @@
     </table>
     <a href="/d/{{.Data.Token.ID}}/zip" class="btn btn-primary btn-lg">Download All as ZIP</a>
     {{else}}
-    {{/* Single-asset: simple download button */}}
     <a href="/d/{{.Data.Token.ID}}/file" class="btn btn-primary btn-lg">Download File</a>
     {{end}}
 
@@ -59,6 +83,10 @@
     {{end}}
     {{if .Data.Token.ExpiresAt}}
     <p class="text-muted">Expires: {{formatTimePtr .Data.Token.ExpiresAt}}</p>
+    {{end}}
+
+    {{if .Data.Branding.Footer}}
+    <div class="brand-footer">{{.Data.Branding.Footer}}</div>
     {{end}}
   </div>
 </div>

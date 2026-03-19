@@ -36,6 +36,8 @@ type campaignNewData struct {
 	AccessStart        string
 	AccessEnd          string
 	RequireEmailVerify bool
+	// Branding
+	CampaignMessage string
 }
 
 type campaignDetailData struct {
@@ -147,6 +149,7 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 				AccessStart:        r.FormValue("access_start"),
 				AccessEnd:          r.FormValue("access_end"),
 				RequireEmailVerify: r.FormValue("require_email_verify") == "on",
+				CampaignMessage:    r.FormValue("campaign_message"),
 			},
 		})
 		return
@@ -218,6 +221,7 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 			campaign.AccessEnd = &t
 		}
 	}
+	campaign.CampaignMessage = strings.TrimSpace(r.FormValue("campaign_message"))
 
 	if err := db.CreateCampaign(h.DB, campaign); err != nil {
 		slog.Error("create campaign", "error", err)
@@ -490,6 +494,7 @@ func (h *Handler) CampaignClone(w http.ResponseWriter, r *http.Request) {
 		AccessStart:          src.AccessStart,
 		AccessEnd:            src.AccessEnd,
 		RequireEmailVerify:   src.RequireEmailVerify,
+		CampaignMessage:      src.CampaignMessage,
 	}
 
 	skipped, err := db.CloneCampaign(h.DB, newCampaign, recipientIDs, id)
