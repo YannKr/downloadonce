@@ -259,7 +259,8 @@ func ExpireCampaignAndTokens(database *sql.DB, campaignID string) error {
 }
 
 // CloneCampaign creates a new DRAFT campaign and its PENDING tokens inside a
-// single transaction. Also copies campaign_assets from the source campaign.
+// single transaction. Also copies the campaign_assets of the source campaign
+// that the new campaign's account owns.
 func CloneCampaign(database *sql.DB, newCampaign *model.Campaign, recipientIDs []string, srcCampaignID string) (skipped int, err error) {
 	tx, err := database.Begin()
 	if err != nil {
@@ -301,7 +302,7 @@ func CloneCampaign(database *sql.DB, newCampaign *model.Campaign, recipientIDs [
 
 	// Copy campaign_assets from source campaign
 	if srcCampaignID != "" {
-		if err := CopyCampaignAssetsTx(tx, srcCampaignID, newCampaign.ID); err != nil {
+		if err := CopyCampaignAssetsTx(tx, srcCampaignID, newCampaign.ID, newCampaign.AccountID); err != nil {
 			slog.Warn("clone: copy campaign assets failed", "error", err)
 		}
 	}

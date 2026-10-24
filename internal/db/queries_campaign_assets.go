@@ -81,19 +81,24 @@ func AddCampaignAssetsTx(tx *sql.Tx, assets []model.CampaignAsset) error {
 	return nil
 }
 
-// CopyCampaignAssetsTx copies all campaign_assets from one campaign to another within a transaction.
-func CopyCampaignAssetsTx(tx *sql.Tx, srcCampaignID, dstCampaignID string) error {
+// CopyCampaignAssetsTx copies the campaign_assets of one campaign to another
+// within a transaction, but only the assets that accountID owns. The source
+// campaign can hold an asset the copy's account does not own: an admin
+// cloning another account's campaign, or a campaign created before asset
+// ownership was checked. The clone must not inherit those.
+func CopyCampaignAssetsTx(tx *sql.Tx, srcCampaignID, dstCampaignID, accountID string) error {
 	_, err := tx.Exec(`
 		INSERT INTO campaign_assets (id, campaign_id, asset_id, sort_order)
 		SELECT lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' ||
 		       substr(hex(randomblob(2)),2) || '-' ||
 		       substr('89ab', abs(random()) % 4 + 1, 1) ||
 		       substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6))),
-		       ?, asset_id, sort_order
-		FROM campaign_assets
-		WHERE campaign_id = ?
-		ORDER BY sort_order ASC`,
-		dstCampaignID, srcCampaignID,
+		       ?, ca.asset_id, ca.sort_order
+		FROM campaign_assets ca
+		JOIN assets a ON a.id = ca.asset_id
+		WHERE ca.campaign_id = ? AND a.account_id = ?
+		ORDER BY ca.sort_order ASC`,
+		dstCampaignID, srcCampaignID, accountID,
 	)
 	return err
 }
