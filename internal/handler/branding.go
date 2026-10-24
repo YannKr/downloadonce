@@ -60,7 +60,11 @@ func (h *Handler) BrandingUpdate(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) BrandingLogoUpload(w http.ResponseWriter, r *http.Request) {
 	accountID := auth.AccountFromContext(r.Context())
 
-	if err := r.ParseMultipartForm(512 << 10); err != nil { // 500KB max
+	// The argument to ParseMultipartForm only limits what is kept in memory;
+	// the rest spills to a temp file. Cap the body itself. The logo is held
+	// to 500 KB below, and 1 MiB leaves room for the multipart framing.
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if err := r.ParseMultipartForm(512 << 10); err != nil {
 		setFlash(w, "File too large (max 500KB).")
 		http.Redirect(w, r, "/settings", http.StatusSeeOther)
 		return
