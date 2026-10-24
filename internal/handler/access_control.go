@@ -13,20 +13,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/YannKr/downloadonce/internal/db"
+	"github.com/YannKr/downloadonce/internal/model"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
-	"github.com/YannKr/downloadonce/internal/db"
-	"github.com/YannKr/downloadonce/internal/model"
 )
 
 // accessCheckResult describes the outcome of an access control check.
 type accessCheckResult struct {
-	Allowed   bool
-	DenyType  string // "ip", "window", "password", "otp"
-	Message   string
-	ShowPage  string // template to render (e.g. "download_password.html", "download_denied.html")
-	PageData  map[string]interface{}
+	Allowed  bool
+	DenyType string // "ip", "window", "password", "otp"
+	Message  string
+	ShowPage string // template to render (e.g. "download_password.html", "download_denied.html")
+	PageData map[string]interface{}
 }
 
 // checkAccessControls runs all access control checks for a campaign and returns

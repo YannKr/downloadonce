@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"github.com/YannKr/downloadonce/internal/auth"
 	"github.com/YannKr/downloadonce/internal/db"
 	"github.com/YannKr/downloadonce/internal/model"
 	"github.com/YannKr/downloadonce/internal/watermark"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 type campaignNewData struct {
@@ -42,14 +42,14 @@ type campaignNewData struct {
 
 type campaignDetailData struct {
 	Campaign            model.CampaignSummary
-	Asset               model.Asset    // primary asset (first in list, backward compat)
-	Assets              []model.Asset  // all campaign assets
+	Asset               model.Asset   // primary asset (first in list, backward compat)
+	Assets              []model.Asset // all campaign assets
 	Tokens              []model.TokenWithRecipient
 	Jobs                map[string]model.Job // keyed by token_id
 	BaseURL             string
 	AvailableRecipients []model.Recipient
-	AssetAnalytics      []db.AssetAnalytics  // per-asset download breakdown
-	StorageEstimate     string               // human-readable storage estimate
+	AssetAnalytics      []db.AssetAnalytics // per-asset download breakdown
+	StorageEstimate     string              // human-readable storage estimate
 }
 
 func (h *Handler) CampaignList(w http.ResponseWriter, r *http.Request) {
@@ -69,8 +69,8 @@ func (h *Handler) CampaignList(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) CampaignNewForm(w http.ResponseWriter, r *http.Request) {
 	accountID := auth.AccountFromContext(r.Context())
-	assets, _ := db.ListAssets(h.DB)
-	recipients, _ := db.ListRecipients(h.DB)
+	assets, _ := db.ListAssets(h.DB, accountID, false)
+	recipients, _ := db.ListRecipients(h.DB, accountID, false)
 	groups, _ := db.ListRecipientGroups(h.DB, accountID)
 	h.renderAuth(w, r, "campaign_new.html", "New Campaign", campaignNewData{
 		Assets:         assets,
@@ -96,7 +96,7 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	name := strings.TrimSpace(r.FormValue("name"))
-	recipientIDs := r.Form["recipient_ids"]
+	recipientIDs := h.ownedRecipientIDs(r.Form["recipient_ids"], accountID)
 	groupIDs := r.Form["group_ids"]
 
 	// Expand groups and deduplicate with directly selected recipients
@@ -119,8 +119,8 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(assetIDs) == 0 || name == "" || len(finalIDs) == 0 {
-		assets, _ := db.ListAssets(h.DB)
-		recipients, _ := db.ListRecipients(h.DB)
+		assets, _ := db.ListAssets(h.DB, accountID, false)
+		recipients, _ := db.ListRecipients(h.DB, accountID, false)
 		groups, _ := db.ListRecipientGroups(h.DB, accountID)
 		selected := make(map[string]bool)
 		for _, rid := range recipientIDs {
@@ -135,14 +135,14 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 			IsAdmin: auth.IsAdmin(r.Context()), UserName: auth.NameFromContext(r.Context()),
 			Error: "At least one asset, a name, and at least one recipient or group are required.",
 			Data: campaignNewData{
-				Assets:           assets,
-				Recipients:       recipients,
-				Groups:           groups,
-				Name:             name,
-				SelectedAssetIDs: assetIDs,
-				MaxDownloads:     r.FormValue("max_downloads"),
-				ExpiresAt:        r.FormValue("expires_at"),
-				SelectedIDs:      selected,
+				Assets:             assets,
+				Recipients:         recipients,
+				Groups:             groups,
+				Name:               name,
+				SelectedAssetIDs:   assetIDs,
+				MaxDownloads:       r.FormValue("max_downloads"),
+				ExpiresAt:          r.FormValue("expires_at"),
+				SelectedIDs:        selected,
 				SelectedGroups:     selectedGroups,
 				VisibleWM:          r.FormValue("visible_wm") == "on",
 				InvisibleWM:        r.FormValue("invisible_wm") == "on",
@@ -157,11 +157,13 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate all assets exist
+	// Validate all assets exist and belong to the caller. An asset id from
+	// the form is not enough on its own: another account's asset is treated
+	// exactly like one that does not exist.
 	var validAssets []model.Asset
 	for _, aid := range assetIDs {
 		asset, err := db.GetAsset(h.DB, aid)
-		if err != nil || asset == nil {
+		if err != nil || asset == nil || asset.AccountID != accountID {
 			slog.Warn("campaign create: invalid asset_id", "asset_id", aid)
 			continue
 		}
@@ -184,11 +186,13 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 		State:              "DRAFT",
 	}
 
-	if maxDL := r.FormValue("max_downloads"); maxDL != "" {
-		if n, err := strconv.Atoi(maxDL); err == nil && n > 0 {
-			campaign.MaxDownloads = &n
-		}
+	// Default to a single download per recipient. Leaving this unset used to
+	// mean unlimited, which is the opposite of what the product promises.
+	maxDownloads := 1
+	if n, err := strconv.Atoi(r.FormValue("max_downloads")); err == nil && n > 0 {
+		maxDownloads = n
 	}
+	campaign.MaxDownloads = &maxDownloads
 
 	if expiry := r.FormValue("expires_at"); expiry != "" {
 		if t, err := time.Parse("2006-01-02T15:04", expiry); err == nil {
@@ -331,7 +335,7 @@ func (h *Handler) CampaignDetail(w http.ResponseWriter, r *http.Request) {
 	for _, t := range tokens {
 		added[t.RecipientID] = struct{}{}
 	}
-	allRecipients, _ := db.ListRecipients(h.DB)
+	allRecipients, _ := db.ListRecipients(h.DB, accountID, false)
 	var available []model.Recipient
 	for _, rec := range allRecipients {
 		if _, ok := added[rec.ID]; !ok {
@@ -445,7 +449,17 @@ func (h *Handler) TokenRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	db.ExpireToken(h.DB, tokenID)
+	revoked, err := db.ExpireTokenInCampaign(h.DB, tokenID, campaignID)
+	if err != nil {
+		slog.Error("revoke token", "error", err)
+		http.Error(w, "Internal error", 500)
+		return
+	}
+	if !revoked {
+		http.NotFound(w, r)
+		return
+	}
+
 	db.InsertAuditLog(h.DB, accountID, "token_revoked", "token", tokenID, "", r.RemoteAddr)
 	setFlash(w, "Token revoked.")
 	http.Redirect(w, r, "/campaigns/"+campaignID, http.StatusSeeOther)
@@ -484,8 +498,10 @@ func (h *Handler) CampaignClone(w http.ResponseWriter, r *http.Request) {
 		assetID = src.AssetID
 	}
 
+	// The asset id may come from the form, so existence is not enough: the
+	// clone's account has to own it. CampaignCreate makes the same check.
 	assetMissing := false
-	if a, _ := db.GetAsset(h.DB, assetID); a == nil {
+	if a, _ := db.GetAsset(h.DB, assetID); a == nil || a.AccountID != accountID {
 		assetMissing = true
 		assetID = ""
 	}
@@ -607,7 +623,7 @@ func (h *Handler) CampaignAddRecipients(w http.ResponseWriter, r *http.Request) 
 	}
 
 	r.ParseForm()
-	recipientIDs := r.Form["recipient_ids"]
+	recipientIDs := h.ownedRecipientIDs(r.Form["recipient_ids"], campaign.AccountID)
 	if len(recipientIDs) == 0 {
 		setFlash(w, "No recipients selected.")
 		http.Redirect(w, r, "/campaigns/"+id, http.StatusSeeOther)
@@ -679,7 +695,7 @@ func (h *Handler) TokenRetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	job, err := db.GetJobByToken(h.DB, tokenID)
+	job, err := db.GetJobByTokenInCampaign(h.DB, tokenID, campaignID)
 	if err != nil || job == nil {
 		setFlash(w, "Job not found.")
 		http.Redirect(w, r, "/campaigns/"+campaignID, http.StatusSeeOther)

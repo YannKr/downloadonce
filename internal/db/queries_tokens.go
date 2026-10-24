@@ -99,6 +99,15 @@ func ActivateToken(database *sql.DB, id, watermarkedPath, sha256 string, sizeByt
 	return err
 }
 
+// IncrementDownloadCount counts one download against the token and reports the
+// new count and whether the token is now spent. It matches only an ACTIVE
+// token, so it is the authority on whether a download may proceed: sql.ErrNoRows
+// means the caller must serve nothing.
+//
+// Note on the SQL: the CASE in SET reads the pre-update download_count and so
+// adds 1, while RETURNING reads the updated row. Writing the same condition two
+// ways is a trap, so RETURNING reports the state the CASE just set instead of
+// recomputing the comparison.
 func IncrementDownloadCount(database *sql.DB, tokenID string) (newCount int, consumed bool, err error) {
 	err = database.QueryRow(`
 		UPDATE download_tokens
@@ -108,10 +117,25 @@ func IncrementDownloadCount(database *sql.DB, tokenID string) (newCount int, con
 		        ELSE state
 		    END
 		WHERE id = ? AND state = 'ACTIVE'
-		RETURNING download_count, (max_downloads IS NOT NULL AND download_count >= max_downloads)`,
+		RETURNING download_count, state = 'CONSUMED'`,
 		tokenID,
 	).Scan(&newCount, &consumed)
 	return
+}
+
+// ExpireTokenInCampaign marks a token expired, but only when it belongs to the
+// given campaign. It reports whether a row matched, so a caller that has
+// verified the campaign's owner can refuse a token id from anywhere else.
+func ExpireTokenInCampaign(database *sql.DB, tokenID, campaignID string) (bool, error) {
+	res, err := database.Exec(
+		`UPDATE download_tokens SET state = 'EXPIRED' WHERE id = ? AND campaign_id = ?`,
+		tokenID, campaignID,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func ExpireToken(database *sql.DB, id string) error {

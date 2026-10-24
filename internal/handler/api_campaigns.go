@@ -6,12 +6,12 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"github.com/YannKr/downloadonce/internal/auth"
 	"github.com/YannKr/downloadonce/internal/db"
 	"github.com/YannKr/downloadonce/internal/model"
 	"github.com/YannKr/downloadonce/internal/watermark"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 type apiCampaign struct {
@@ -35,7 +35,7 @@ type apiCampaign struct {
 	RecipientCount     int      `json:"recipient_count"`
 	DownloadedCount    int      `json:"downloaded_count"`
 	CreatedAt          string   `json:"created_at"`
-	PublishedAt         *string  `json:"published_at"`
+	PublishedAt        *string  `json:"published_at"`
 }
 
 type apiToken struct {
@@ -161,7 +161,8 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate all assets
+	// Validate all assets. Each one must exist and belong to the caller;
+	// another account's asset is reported exactly like a missing one.
 	var validAssets []model.Asset
 	for _, aid := range assetIDs {
 		asset, err := db.GetAsset(h.DB, aid)
@@ -169,11 +170,17 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 			renderJSONError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to get asset")
 			return
 		}
-		if asset == nil {
+		if asset == nil || asset.AccountID != accountID {
 			renderJSONError(w, http.StatusNotFound, "NOT_FOUND", "asset not found: "+aid)
 			return
 		}
 		validAssets = append(validAssets, *asset)
+	}
+
+	// max_downloads defaults to 1 when omitted; unlimited is not a default.
+	maxDownloads := 1
+	if body.MaxDownloads != nil && *body.MaxDownloads > 0 {
+		maxDownloads = *body.MaxDownloads
 	}
 
 	campaign := &model.Campaign{
@@ -181,7 +188,7 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 		AccountID:          accountID,
 		AssetID:            validAssets[0].ID,
 		Name:               body.Name,
-		MaxDownloads:       body.MaxDownloads,
+		MaxDownloads:       &maxDownloads,
 		VisibleWM:          body.VisibleWM,
 		InvisibleWM:        body.InvisibleWM,
 		RequireEmailVerify: body.RequireEmailVerify,
@@ -247,8 +254,9 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	tokens := make([]*model.DownloadToken, 0, len(body.RecipientIDs))
-	for _, rid := range body.RecipientIDs {
+	recipientIDs := h.ownedRecipientIDs(body.RecipientIDs, accountID)
+	tokens := make([]*model.DownloadToken, 0, len(recipientIDs))
+	for _, rid := range recipientIDs {
 		token := &model.DownloadToken{
 			ID:           uuid.New().String(),
 			CampaignID:   campaign.ID,
@@ -515,14 +523,10 @@ func (h *Handler) APICampaignAddRecipients(w http.ResponseWriter, r *http.Reques
 		assets = []model.Asset{*asset}
 	}
 
+	owned := h.ownedRecipientIDs(body.RecipientIDs, campaign.AccountID)
 	added := 0
-	skipped := 0
-	for _, rid := range body.RecipientIDs {
-		rec, err := db.GetRecipient(h.DB, rid)
-		if err != nil || rec == nil {
-			skipped++
-			continue
-		}
+	skipped := len(body.RecipientIDs) - len(owned)
+	for _, rid := range owned {
 		token := &model.DownloadToken{
 			ID:           uuid.New().String(),
 			CampaignID:   campaign.ID,
@@ -581,7 +585,16 @@ func (h *Handler) APICampaignRevokeToken(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	db.ExpireToken(h.DB, tokenID)
+	revoked, err := db.ExpireTokenInCampaign(h.DB, tokenID, id)
+	if err != nil {
+		renderJSONError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to revoke token")
+		return
+	}
+	if !revoked {
+		renderJSONError(w, http.StatusNotFound, "NOT_FOUND", "token not found")
+		return
+	}
+
 	db.InsertAuditLog(h.DB, accountID, "token_revoked", "token", tokenID, "", r.RemoteAddr)
 
 	w.WriteHeader(http.StatusNoContent)

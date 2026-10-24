@@ -31,29 +31,30 @@ func PDFWatermark(params PDFParams) error {
 		params.Date = time.Now().UTC().Format("2006-01-02")
 	}
 
+	ctx := context.Background()
+	conf := model.NewDefaultConfiguration()
+	conf.ValidationMode = model.ValidationRelaxed
+
 	// Step 1: Add diagonal watermark text on every page
 	diagonalText := fmt.Sprintf("%s — %s", params.RecipientName, params.ShortID)
-	diagonalWM, err := api.TextWatermark(diagonalText, "fo:DejaVu Sans, sc:1.0, ro:45, op:0.08, c:0.5 0.5 0.5, mo:1", true, false, types.POINTS)
+	diagonalWM, err := api.TextWatermark(ctx, diagonalText, "fo:DejaVu Sans, scalefactor:1.0, ro:45, op:0.08, c:0.5 0.5 0.5, mo:1", true, false, types.POINTS, conf)
 	if err != nil {
 		return fmt.Errorf("create diagonal watermark: %w", err)
 	}
 
-	conf := model.NewDefaultConfiguration()
-	conf.ValidationMode = model.ValidationRelaxed
-
-	if err := api.AddWatermarksFile(params.InputPath, params.OutputPath, nil, diagonalWM, conf); err != nil {
+	if err := api.AddWatermarksFile(ctx, params.InputPath, params.OutputPath, nil, diagonalWM, conf); err != nil {
 		return fmt.Errorf("apply diagonal watermark: %w", err)
 	}
 
 	// Step 2: Add footer text as a second watermark pass
 	footerText := fmt.Sprintf("Confidential — Prepared for %s — %s", params.RecipientName, params.Date)
-	footerWM, err := api.TextWatermark(footerText, "fo:DejaVu Sans, points:6, sc:1.0, ro:0, op:0.06, c:0.5 0.5 0.5, pos:bc, off:0 5, mo:1", true, false, types.POINTS)
+	footerWM, err := api.TextWatermark(ctx, footerText, "fo:DejaVu Sans, points:6, scalefactor:1.0, ro:0, op:0.06, c:0.5 0.5 0.5, pos:bc, off:0 5, mo:1", true, false, types.POINTS, conf)
 	if err != nil {
 		return fmt.Errorf("create footer watermark: %w", err)
 	}
 
 	// Apply footer to the already-watermarked output
-	if err := api.AddWatermarksFile(params.OutputPath, "", nil, footerWM, conf); err != nil {
+	if err := api.AddWatermarksFile(ctx, params.OutputPath, "", nil, footerWM, conf); err != nil {
 		return fmt.Errorf("apply footer watermark: %w", err)
 	}
 
@@ -72,12 +73,12 @@ func embedPDFMetadata(pdfPath, payloadHex string, conf *model.Configuration) err
 		"X-DownloadOnce-Payload": payloadHex,
 		"X-DownloadOnce-Version": "1",
 	}
-	return api.AddPropertiesFile(pdfPath, "", properties, conf)
+	return api.AddPropertiesFile(context.Background(), pdfPath, "", properties, conf)
 }
 
 // PDFPageCount returns the number of pages in a PDF file.
 func PDFPageCount(pdfPath string) (int, error) {
-	return api.PageCountFile(pdfPath)
+	return api.PageCountFile(context.Background(), pdfPath)
 }
 
 // ExtractPDFMetadata reads the X-DownloadOnce-Payload from PDF properties.
@@ -91,7 +92,7 @@ func ExtractPDFMetadata(pdfPath string) (string, error) {
 
 	conf := model.NewDefaultConfiguration()
 	conf.ValidationMode = model.ValidationRelaxed
-	props, err := api.Properties(f, conf)
+	props, err := api.Properties(context.Background(), f, conf)
 	if err != nil {
 		return "", err
 	}

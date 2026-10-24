@@ -88,7 +88,7 @@ func AccountExists(database *sql.DB) (bool, error) {
 
 func ListAccounts(database *sql.DB) ([]model.Account, error) {
 	rows, err := database.Query(
-		`SELECT `+accountSelectCols+` FROM accounts ORDER BY created_at ASC`,
+		`SELECT ` + accountSelectCols + ` FROM accounts ORDER BY created_at ASC`,
 	)
 	if err != nil {
 		return nil, err

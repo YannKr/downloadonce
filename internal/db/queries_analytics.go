@@ -98,10 +98,10 @@ func CampaignAnalyticsByDateRange(database *sql.DB, accountID, start, end string
 
 // AssetAnalytics holds per-asset download statistics within a campaign.
 type AssetAnalytics struct {
-	AssetID    string
-	AssetName  string
-	AssetType  string
-	Downloads  int
+	AssetID      string
+	AssetName    string
+	AssetType    string
+	Downloads    int
 	LastDownload *time.Time
 }
 

@@ -15,7 +15,8 @@ func (h *Handler) Routes(staticFS fs.FS, authRL *RateLimiter) chi.Router {
 
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
-	r.Use(middleware.RealIP)
+	r.Use(h.RealIP)
+	r.Use(h.SecurityHeaders)
 	r.Use(h.RequireSetup)
 
 	csrfProtect := csrf.Protect(
@@ -91,12 +92,19 @@ func (h *Handler) Routes(staticFS fs.FS, authRL *RateLimiter) chi.Router {
 	})
 
 	r.Get("/branding/{accountID}/logo", h.ServeBrandLogo)
-	r.Get("/d/{token}", h.DownloadPage)
-	r.Get("/d/{token}/file", h.DownloadFile)
-	r.Get("/d/{token}/{assetIdx}/file", h.DownloadAssetFile)
-	r.Get("/d/{token}/zip", h.DownloadZip)
-	r.Post("/d/{token}/verify-password", h.VerifyDownloadPassword)
-	r.Get("/d/{token}/events", h.TokenSSE)
+
+	// Public download routes (rate-limited). Token guessing, password
+	// guessing and repeated fetches of the same link must not be free.
+	dlRL := NewRateLimiter(1.0, 20) // 1 req/sec sustained, burst 20
+	r.Group(func(r chi.Router) {
+		r.Use(dlRL.Middleware)
+		r.Get("/d/{token}", h.DownloadPage)
+		r.Get("/d/{token}/file", h.DownloadFile)
+		r.Get("/d/{token}/{assetIdx}/file", h.DownloadAssetFile)
+		r.Get("/d/{token}/zip", h.DownloadZip)
+		r.Post("/d/{token}/verify-password", h.VerifyDownloadPassword)
+		r.Get("/d/{token}/events", h.TokenSSE)
+	})
 
 	r.Group(func(r chi.Router) {
 		r.Use(h.RequireAuth)
