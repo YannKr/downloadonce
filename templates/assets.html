@@ -3,7 +3,6 @@
   <h1>Assets</h1>
   <a href="/assets/upload" class="btn btn-primary">Upload Asset</a>
 </div>
-<div class="alert alert-warning">Assets are shared across the whole instance — all users can see and use every asset in campaigns.</div>
 
 {{if .Data}}
 <table>
@@ -34,8 +33,8 @@
       </td>
       <td>{{.AssetType}}</td>
       <td>{{formatBytes .FileSize}}</td>
-      <td>{{if .Width}}{{derefInt64 .Width}}x{{derefInt64 .Height}}{{end}}</td>
-      <td>{{formatDuration .Duration}}</td>
+      <td>{{if .Width}}{{derefInt64 .Width}}x{{derefInt64 .Height}}{{else if .PageCount}}{{derefInt .PageCount}} pages{{end}}</td>
+      <td>{{if .Duration}}{{formatDuration .Duration}}{{else if .PageCount}}—{{end}}</td>
       <td>{{formatTime .CreatedAt}}</td>
       <td>
         <div style="display:flex;gap:.4rem">

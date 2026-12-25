@@ -8,9 +8,9 @@
 
 ## Features
 
-- **Forensic watermarking** — visible overlay + invisible DWT-DCT steganographic embedding that survives JPEG re-compression
+- **Forensic watermarking** — visible name-and-ID overlay on videos, images and PDFs, plus a hidden mark in images (DWT-DCT, survives JPEG re-compression but not cropping or resizing) and a hidden ID in PDF properties. Videos carry the visible overlay only
 - **Token-based distribution** — each recipient gets a unique link with optional download limits and expiry dates
-- **Leak detection** — decode a leaked file to identify which recipient's copy it was
+- **Leak detection** — read the hidden mark of a leaked image or PDF to identify which recipient's copy it was. For a video, or when the hidden mark is gone, match the visible copy ID with the one on the campaign page
 - **Multi-user** — admin and member roles; shared recipient/asset library
 - **Recipient groups** — organise recipients into named groups for bulk campaign creation
 - **Resumable uploads** — chunked upload with progress bar for large video files
@@ -42,7 +42,7 @@ Visit **http://localhost:8080** — the first registered account becomes admin a
 | Deployment | Requirements |
 |---|---|
 | **Docker (recommended)** | Docker + Docker Compose — everything else (FFmpeg, ImageMagick, Python) is bundled in the image |
-| **Bare metal** | Go 1.27.4+, `ffmpeg`, `imagemagick`, `python3`, pip packages `invisible-watermark` + `opencv-python-headless` |
+| **Bare metal** | Go 1.27.5+, `ffmpeg`, `imagemagick`, `python3`, pip packages `invisible-watermark` + `opencv-python-headless` |
 
 ---
 
@@ -281,6 +281,7 @@ Before you upgrade to any release, back up `$DATA_DIR/db/downloadonce.db`. Stop 
 
 | Version | Highlights |
 |---|---|
+| **v2.1.0** (unreleased) | **Fix sign-up and every other browser form**, which answered "Forbidden - origin invalid" since v2.0.0. Also fixed: videos for recipients with an apostrophe in their name failed; films that take over 30 minutes could be encoded twice at once; a broken download could not be resumed on a single-use link; a revoked link came back when its file was finished; very large photos could exhaust memory; sideways phone photos lost their rotation; "Visible watermark" could not be switched off for images. New: multi-file campaigns, PDF delivery and leak check, download passwords, IP allowlists, time windows, branded download pages, and damaged files refused at upload. |
 | **v2.0.1** | **Fix data loss on upgrade.** Migrations 010 and 011 deleted every download token, download event and watermark trace row, without an error. Affected: a database from v1.0.0–v1.1.0 upgraded to v1.1.1, v1.1.2, v1.2.0 or v2.0.0, and a database from v1.1.1–v1.1.2 upgraded to v1.2.0 or v2.0.0. A database created on v1.2.0 or later is not affected. v2.0.1 runs migrations 010 and 011 without data loss. If a database has not yet run one of them, it keeps all its rows when it upgrades to v2.0.1. v2.0.1 cannot recover rows that an earlier upgrade deleted. Only a backup from before that upgrade has them. |
 | **v1.1.2** | Fix `auto_publish` API flag skipping watermark job enqueue |
 | **v1.1.1** | Campaign archive, clone on published campaigns, add recipients after publish |

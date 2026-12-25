@@ -21,9 +21,21 @@ type settingsData struct {
 	NotifyOnDownload    bool
 	WebhookLastDelivery map[string]*model.WebhookDelivery
 	ExhaustedDeliveries int
+	// Branding
+	BrandColor   string
+	BrandAccent  string
+	BrandName    string
+	BrandFooter  string
+	HasBrandLogo bool
 }
 
 func (h *Handler) SettingsPage(w http.ResponseWriter, r *http.Request) {
+	h.renderSettings(w, r, "", "")
+}
+
+// renderSettings shows the whole settings page. newKey is an API key that was
+// just made and is shown this once.
+func (h *Handler) renderSettings(w http.ResponseWriter, r *http.Request, newKey, flash string) {
 	accountID := auth.AccountFromContext(r.Context())
 	keys, _ := db.ListAPIKeys(h.DB, accountID)
 	webhooks, _ := db.ListWebhooks(h.DB, accountID)
@@ -37,13 +49,44 @@ func (h *Handler) SettingsPage(w http.ResponseWriter, r *http.Request) {
 	lastDelivery, _ := db.GetLastDeliveryPerWebhook(h.DB, accountID)
 	exhausted, _ := db.CountExhaustedDeliveriesLast24h(h.DB, accountID)
 
-	h.renderAuth(w, r, "settings.html", "Settings", settingsData{
+	brandColor := "#1a1a2e"
+	brandAccent := "#4361ee"
+	brandName := ""
+	brandFooter := "Powered by DownloadOnce"
+	hasBrandLogo := false
+	if account != nil {
+		if account.BrandColor != "" {
+			brandColor = account.BrandColor
+		}
+		if account.BrandAccent != "" {
+			brandAccent = account.BrandAccent
+		}
+		brandName = account.BrandName
+		brandFooter = account.BrandFooter
+		hasBrandLogo = account.BrandLogoPath != ""
+	}
+
+	data := settingsData{
+		NewAPIKey:           newKey,
 		APIKeys:             keys,
 		Webhooks:            webhooks,
 		SMTPEnabled:         h.Cfg.SMTPHost != "",
 		NotifyOnDownload:    notifyOn,
 		WebhookLastDelivery: lastDelivery,
 		ExhaustedDeliveries: exhausted,
+		BrandColor:          brandColor,
+		BrandAccent:         brandAccent,
+		BrandName:           brandName,
+		BrandFooter:         brandFooter,
+		HasBrandLogo:        hasBrandLogo,
+	}
+	h.render(w, r, "settings.html", PageData{
+		Title:         "Settings",
+		Authenticated: true,
+		IsAdmin:       auth.IsAdmin(r.Context()),
+		UserName:      auth.NameFromContext(r.Context()),
+		Flash:         flash,
+		Data:          data,
 	})
 }
 
@@ -82,22 +125,7 @@ func (h *Handler) APIKeyCreate(w http.ResponseWriter, r *http.Request) {
 
 	db.InsertAuditLog(h.DB, accountID, "api_key_created", "api_key", apiKey.ID, name, r.RemoteAddr)
 
-	keys, _ := db.ListAPIKeys(h.DB, accountID)
-	webhooks, _ := db.ListWebhooks(h.DB, accountID)
-
-	h.render(w, r, "settings.html", PageData{
-		Title:         "Settings",
-		Authenticated: true,
-		IsAdmin:       auth.IsAdmin(r.Context()),
-		UserName:      auth.NameFromContext(r.Context()),
-		Flash:         "API key created. Copy it now it won't be shown again.",
-		Data: settingsData{
-			APIKeys:     keys,
-			Webhooks:    webhooks,
-			NewAPIKey:   fullKey,
-			SMTPEnabled: h.Cfg.SMTPHost != "",
-		},
-	})
+	h.renderSettings(w, r, fullKey, "API key created. Copy it now, it won't be shown again.")
 }
 
 func (h *Handler) APIKeyDelete(w http.ResponseWriter, r *http.Request) {

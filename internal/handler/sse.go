@@ -83,6 +83,11 @@ func (h *Handler) TokenSSE(w http.ResponseWriter, r *http.Request) {
 
 	// Send initial keepalive
 	fmt.Fprintf(w, ": connected\n\n")
+	// The file may have become ready between loading the page and subscribing.
+	// That event is gone, and without it the page would wait forever.
+	if token, err := db.GetToken(h.DB, tokenStr); err == nil && token != nil && token.State != "PENDING" {
+		fmt.Fprintf(w, "event: token_ready\ndata: {}\n\n")
+	}
 	flusher.Flush()
 
 	for {

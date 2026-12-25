@@ -6,8 +6,8 @@
   {{.CSRFField}}
   <div class="form-group">
     <label for="file">Select File</label>
-    <input type="file" id="file" name="file" accept="image/*,video/*" required>
-    <small class="text-muted">Supported: JPEG, PNG, WebP, MP4, MKV, AVI, MOV, WebM</small>
+    <input type="file" id="file" name="file" accept="image/*,video/*,application/pdf" required>
+    <small class="text-muted">Images (JPEG, PNG, WebP, TIFF) and PDFs carry a hidden mark that names the recipient. Videos (MP4, MKV, AVI, MOV, WebM) only carry the visible text for now.</small>
   </div>
   <button type="submit" class="btn btn-primary">Analyze File</button>
 </form>

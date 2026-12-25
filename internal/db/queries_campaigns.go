@@ -10,31 +10,57 @@ import (
 )
 
 func CreateCampaign(database *sql.DB, c *model.Campaign) error {
-	var expiresAt *string
+	var expiresAt, accessStart, accessEnd *string
 	if c.ExpiresAt != nil {
 		s := c.ExpiresAt.UTC().Format(time.RFC3339)
 		expiresAt = &s
 	}
+	if c.AccessStart != nil {
+		s := c.AccessStart.UTC().Format(time.RFC3339)
+		accessStart = &s
+	}
+	if c.AccessEnd != nil {
+		s := c.AccessEnd.UTC().Format(time.RFC3339)
+		accessEnd = &s
+	}
 	_, err := database.Exec(
-		`INSERT INTO campaigns (id, account_id, asset_id, name, max_downloads, expires_at, visible_wm, invisible_wm, state)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO campaigns (id, account_id, asset_id, name, max_downloads, expires_at,
+		  visible_wm, invisible_wm, state, download_password_hash, ip_allowlist,
+		  access_start, access_end, require_email_verify, campaign_message)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.AccountID, c.AssetID, c.Name, c.MaxDownloads, expiresAt,
 		boolToInt(c.VisibleWM), boolToInt(c.InvisibleWM), c.State,
+		nilIfEmpty(c.DownloadPasswordHash), nilIfEmpty(c.IPAllowlist),
+		accessStart, accessEnd, boolToInt(c.RequireEmailVerify),
+		nilIfEmpty(c.CampaignMessage),
 	)
 	return err
 }
 
+func nilIfEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 func GetCampaign(database *sql.DB, id string) (*model.Campaign, error) {
 	c := &model.Campaign{}
-	var visibleWM, invisibleWM int
-	var expiresAt, publishedAt *string
+	var visibleWM, invisibleWM, requireEmailVerify int
+	var expiresAt, publishedAt, accessStart, accessEnd *string
+	var passwordHash, ipAllowlist *string
 	var createdAt SQLiteTime
+	var campaignMessage *string
 	err := database.QueryRow(
 		`SELECT id, account_id, asset_id, name, max_downloads, expires_at,
-		  visible_wm, invisible_wm, state, created_at, published_at
+		  visible_wm, invisible_wm, state, created_at, published_at,
+		  download_password_hash, ip_allowlist, access_start, access_end, require_email_verify,
+		  campaign_message
 		 FROM campaigns WHERE id = ?`, id,
 	).Scan(&c.ID, &c.AccountID, &c.AssetID, &c.Name, &c.MaxDownloads, &expiresAt,
-		&visibleWM, &invisibleWM, &c.State, &createdAt, &publishedAt)
+		&visibleWM, &invisibleWM, &c.State, &createdAt, &publishedAt,
+		&passwordHash, &ipAllowlist, &accessStart, &accessEnd, &requireEmailVerify,
+		&campaignMessage)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -44,6 +70,13 @@ func GetCampaign(database *sql.DB, id string) (*model.Campaign, error) {
 	c.CreatedAt = createdAt.Time
 	c.VisibleWM = visibleWM != 0
 	c.InvisibleWM = invisibleWM != 0
+	c.RequireEmailVerify = requireEmailVerify != 0
+	if passwordHash != nil {
+		c.DownloadPasswordHash = *passwordHash
+	}
+	if ipAllowlist != nil {
+		c.IPAllowlist = *ipAllowlist
+	}
 	if expiresAt != nil {
 		t, _ := time.Parse(time.RFC3339, *expiresAt)
 		c.ExpiresAt = &t
@@ -52,6 +85,17 @@ func GetCampaign(database *sql.DB, id string) (*model.Campaign, error) {
 		t, _ := time.Parse(time.RFC3339, *publishedAt)
 		c.PublishedAt = &t
 	}
+	if accessStart != nil {
+		t, _ := time.Parse(time.RFC3339, *accessStart)
+		c.AccessStart = &t
+	}
+	if accessEnd != nil {
+		t, _ := time.Parse(time.RFC3339, *accessEnd)
+		c.AccessEnd = &t
+	}
+	if campaignMessage != nil {
+		c.CampaignMessage = *campaignMessage
+	}
 	return c, nil
 }
 
@@ -59,16 +103,18 @@ func ListCampaigns(database *sql.DB, accountID string, showAll bool, showArchive
 	query := `
 		SELECT c.id, c.account_id, c.asset_id, c.name, c.max_downloads, c.expires_at,
 		  c.visible_wm, c.invisible_wm, c.state, c.created_at, c.published_at,
-		  a.title AS asset_name, a.asset_type,
+		  COALESCE(a.title, '(multiple)') AS asset_name,
+		  COALESCE(a.asset_type, 'mixed') AS asset_type,
+		  (SELECT COUNT(*) FROM campaign_assets WHERE campaign_id = c.id) AS asset_count,
 		  (SELECT COUNT(*) FROM download_tokens WHERE campaign_id = c.id) AS recipient_count,
 		  (SELECT COUNT(DISTINCT de.token_id) FROM download_events de
-		    JOIN download_tokens dt ON dt.id = de.token_id WHERE dt.campaign_id = c.id) AS downloaded_count,
+		    JOIN download_tokens dt ON dt.id = de.token_id WHERE dt.campaign_id = c.id AND de.event_type = 'download') AS downloaded_count,
 		  (SELECT COUNT(*) FROM jobs WHERE campaign_id = c.id) AS jobs_total,
 		  (SELECT COUNT(*) FROM jobs WHERE campaign_id = c.id AND state = 'COMPLETED') AS jobs_completed,
 		  (SELECT COUNT(*) FROM jobs WHERE campaign_id = c.id AND state = 'FAILED') AS jobs_failed,
 		  acc.name AS creator_name
 		FROM campaigns c
-		JOIN assets a ON a.id = c.asset_id
+		LEFT JOIN assets a ON a.id = c.asset_id
 		JOIN accounts acc ON acc.id = c.account_id`
 
 	archivedFilter := ` AND c.state != 'ARCHIVED'`
@@ -99,7 +145,7 @@ func ListCampaigns(database *sql.DB, accountID string, showAll bool, showArchive
 		err := rows.Scan(
 			&cs.ID, &cs.AccountID, &cs.AssetID, &cs.Name, &cs.MaxDownloads, &expiresAt,
 			&visibleWM, &invisibleWM, &cs.State, &createdAt, &publishedAt,
-			&cs.AssetName, &cs.AssetType,
+			&cs.AssetName, &cs.AssetType, &cs.AssetCount,
 			&cs.RecipientCount, &cs.DownloadedCount,
 			&cs.JobsTotal, &cs.JobsCompleted, &cs.JobsFailed,
 			&cs.CreatorName,
@@ -213,8 +259,9 @@ func ExpireCampaignAndTokens(database *sql.DB, campaignID string) error {
 }
 
 // CloneCampaign creates a new DRAFT campaign and its PENDING tokens inside a
-// single transaction.
-func CloneCampaign(database *sql.DB, newCampaign *model.Campaign, recipientIDs []string) (skipped int, err error) {
+// single transaction. Also copies the campaign_assets of the source campaign
+// that the new campaign's account owns.
+func CloneCampaign(database *sql.DB, newCampaign *model.Campaign, recipientIDs []string, srcCampaignID string) (skipped int, err error) {
 	tx, err := database.Begin()
 	if err != nil {
 		return 0, err
@@ -227,15 +274,37 @@ func CloneCampaign(database *sql.DB, newCampaign *model.Campaign, recipientIDs [
 		expiresAt = &s
 	}
 
+	var accessStart, accessEnd *string
+	if newCampaign.AccessStart != nil {
+		s := newCampaign.AccessStart.UTC().Format(time.RFC3339)
+		accessStart = &s
+	}
+	if newCampaign.AccessEnd != nil {
+		s := newCampaign.AccessEnd.UTC().Format(time.RFC3339)
+		accessEnd = &s
+	}
+
 	_, err = tx.Exec(
-		`INSERT INTO campaigns (id, account_id, asset_id, name, max_downloads, expires_at, visible_wm, invisible_wm, state)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT')`,
+		`INSERT INTO campaigns (id, account_id, asset_id, name, max_downloads, expires_at,
+		  visible_wm, invisible_wm, state, download_password_hash, ip_allowlist,
+		  access_start, access_end, require_email_verify, campaign_message)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT', ?, ?, ?, ?, ?, ?)`,
 		newCampaign.ID, newCampaign.AccountID, newCampaign.AssetID,
 		newCampaign.Name, newCampaign.MaxDownloads, expiresAt,
 		boolToInt(newCampaign.VisibleWM), boolToInt(newCampaign.InvisibleWM),
+		nilIfEmpty(newCampaign.DownloadPasswordHash), nilIfEmpty(newCampaign.IPAllowlist),
+		accessStart, accessEnd, boolToInt(newCampaign.RequireEmailVerify),
+		nilIfEmpty(newCampaign.CampaignMessage),
 	)
 	if err != nil {
 		return 0, err
+	}
+
+	// Copy campaign_assets from source campaign
+	if srcCampaignID != "" {
+		if err := CopyCampaignAssetsTx(tx, srcCampaignID, newCampaign.ID, newCampaign.AccountID); err != nil {
+			slog.Warn("clone: copy campaign assets failed", "error", err)
+		}
 	}
 
 	for _, rid := range recipientIDs {

@@ -89,13 +89,16 @@ type Config struct {
 	DiskWarnYellowPct   float64
 	DiskWarnRedPct      float64
 	DiskWarnBlockPct    float64
+
+	// Watermark robustness: "standard" (single-channel) or "enhanced" (multi-channel Y+U)
+	WMRobustness string
 }
 
 func Load() *Config {
 	return &Config{
 		ListenAddr:            envOr("LISTEN_ADDR", ":8080"),
 		DataDir:               envOr("DATA_DIR", "./data"),
-		BaseURL:               envOr("BASE_URL", "http://localhost:8080"),
+		BaseURL:               strings.TrimRight(envOr("BASE_URL", "http://localhost:8080"), "/"),
 		SessionSecret:         envOr("SESSION_SECRET", ""),
 		TrustedProxies:        parsePrefixes(envOr("TRUSTED_PROXIES", "")),
 		MaxUploadBytes:        envInt64Or("MAX_UPLOAD_BYTES", 5*1024*1024*1024),
@@ -116,6 +119,7 @@ func Load() *Config {
 		DiskWarnYellowPct:     envFloat64Or("DISK_WARN_YELLOW_PCT", 20.0),
 		DiskWarnRedPct:        envFloat64Or("DISK_WARN_RED_PCT", 10.0),
 		DiskWarnBlockPct:      envFloat64Or("DISK_WARN_BLOCK_PCT", 5.0),
+		WMRobustness:          envOr("WM_ROBUSTNESS", "enhanced"),
 	}
 }
 

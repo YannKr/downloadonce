@@ -83,6 +83,9 @@ func (h *Handler) AssetUploadSubmit(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if lastErr != "" {
+		setFlash(w, fmt.Sprintf("%d of %d files uploaded. %s", uploaded, len(files), lastErr))
+	}
 
 	http.Redirect(w, r, "/assets", http.StatusSeeOther)
 }
@@ -238,8 +241,14 @@ func (h *Handler) processAssetFromReader(accountID string, r io.Reader, original
 
 	sha256Hex := hex.EncodeToString(hasher.Sum(nil))
 
+	if err := watermark.CheckSource(context.Background(), srcPath, assetType); err != nil {
+		os.RemoveAll(assetDir)
+		return err
+	}
+
 	var duration *float64
 	var width, height *int64
+	var pageCount *int
 	if assetType == "video" {
 		probe, err := watermark.Probe(srcPath)
 		if err != nil {
@@ -261,6 +270,13 @@ func (h *Handler) processAssetFromReader(accountID string, r io.Reader, original
 		}
 	}
 
+	// PDF-specific: get page count
+	if assetType == "document" {
+		if pc, err := watermark.PDFPageCount(srcPath); err == nil && pc > 0 {
+			pageCount = &pc
+		}
+	}
+
 	thumbPath := filepath.Join(assetDir, "thumb.jpg")
 	ctx := context.Background()
 	if assetType == "video" {
@@ -270,6 +286,10 @@ func (h *Handler) processAssetFromReader(accountID string, r io.Reader, original
 		}
 		if err := watermark.ExtractVideoThumbnail(ctx, srcPath, thumbPath, seekSec); err != nil {
 			slog.Warn("thumbnail extraction failed", "error", err)
+		}
+	} else if assetType == "document" {
+		if err := watermark.ExtractPDFThumbnail(srcPath, thumbPath); err != nil {
+			slog.Warn("pdf thumbnail extraction failed", "error", err)
 		}
 	} else {
 		if err := watermark.ExtractImageThumbnail(ctx, srcPath, thumbPath); err != nil {
@@ -289,6 +309,7 @@ func (h *Handler) processAssetFromReader(accountID string, r io.Reader, original
 		Duration:     duration,
 		Width:        width,
 		Height:       height,
+		PageCount:    pageCount,
 	}
 
 	if err := db.CreateAsset(h.DB, asset); err != nil {
@@ -311,7 +332,9 @@ func (h *Handler) AssetThumbnail(w http.ResponseWriter, r *http.Request) {
 
 	thumbPath := filepath.Join(h.Cfg.DataDir, "originals", id, "thumb.jpg")
 	if _, err := os.Stat(thumbPath); os.IsNotExist(err) {
-		http.NotFound(w, r)
+		// PDFs only get a thumbnail where Ghostscript is installed.
+		w.Header().Set("Content-Type", "image/svg+xml")
+		io.WriteString(w, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40"><rect width="60" height="40" fill="#e9ecef"/><path d="M22 7h11l6 6v20H22z" fill="#fff" stroke="#868e96"/><path d="M26 18h9M26 22h9M26 26h6" stroke="#868e96"/></svg>`)
 		return
 	}
 	http.ServeFile(w, r, thumbPath)
@@ -328,7 +351,7 @@ func (h *Handler) AssetDownload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fullPath := filepath.Join(h.Cfg.DataDir, asset.OriginalPath)
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, asset.OriginalName))
+	w.Header().Set("Content-Disposition", attachment(asset.OriginalName))
 	http.ServeFile(w, r, fullPath)
 }
 

@@ -1,0 +1,45 @@
+name: Browser test
+
+# Called by ci.yml on every change and by release.yml before anything ships.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Every flow in a real browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The app needs the first three. pdfinfo and friends check the PDFs.
+      - name: Install system tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg imagemagick fonts-dejavu-core poppler-utils
+
+      # Node.js comes with the runner.
+      - name: Install the browser
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run every flow over http and https
+        run: node e2e/run.mjs
+
+      - name: Keep server logs and screenshots
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-artifacts
+          path: e2e/artifacts

@@ -9,14 +9,40 @@
   </div>
 
   <div class="form-group">
-    <label for="asset_id">Asset</label>
-    <select id="asset_id" name="asset_id" required>
-      <option value="">-- Select an asset --</option>
+    <label>Assets <small class="text-muted">(select one or more)</small></label>
+    {{if .Data.Assets}}
+    <div class="checkbox-group" id="asset-list">
       {{range .Data.Assets}}
-      <option value="{{.ID}}" {{if eq .ID $.Data.AssetID}}selected{{end}}>{{.OriginalName}} ({{.AssetType}}, {{formatBytes .FileSize}})</option>
+      <label class="checkbox-label">
+        <input type="checkbox" name="asset_ids" value="{{.ID}}"
+               {{range $.Data.SelectedAssetIDs}}{{if eq . $.Data.AssetID}}checked{{end}}{{end}}
+               onchange="updateAssetCount()">
+        {{.OriginalName}} ({{.AssetType}}, {{formatBytes .FileSize}})
+      </label>
       {{end}}
-    </select>
+    </div>
+    <small class="text-muted" id="asset-count-msg"></small>
+    {{else}}
+    <p class="text-muted">No assets uploaded. <a href="/assets/upload">Upload one first</a>.</p>
+    {{end}}
   </div>
+  <script>
+  function updateAssetCount() {
+    var checked = document.querySelectorAll('input[name="asset_ids"]:checked').length;
+    var el = document.getElementById('asset-count-msg');
+    el.textContent = checked > 0 ? checked + ' asset(s) selected' : '';
+  }
+  // Check previously selected assets on page load (validation error re-render)
+  (function() {
+    var selected = [{{range .Data.SelectedAssetIDs}}"{{.}}",{{end}}];
+    if (selected.length > 0) {
+      document.querySelectorAll('input[name="asset_ids"]').forEach(function(cb) {
+        if (selected.indexOf(cb.value) >= 0) cb.checked = true;
+      });
+      updateAssetCount();
+    }
+  })();
+  </script>
 
   {{if .Data.Groups}}
   <div class="form-group">
@@ -76,14 +102,48 @@
     <div class="checkbox-group">
       <label class="checkbox-label">
         <input type="checkbox" name="visible_wm" {{if .Data.VisibleWM}}checked{{end}}>
-        Visible watermark (text overlay on image/video)
+        Visible watermark on images (videos and PDFs always have one)
       </label>
       <label class="checkbox-label">
         <input type="checkbox" name="invisible_wm" {{if .Data.InvisibleWM}}checked{{end}}>
-        Invisible watermark (DWT-DCT steganographic, survives JPEG re-compression)
+        Invisible watermark in images (survives JPEG re-compression, not cropping or resizing)
       </label>
     </div>
   </div>
+
+  <div class="form-group">
+    <label for="campaign_message">Message to Recipients (optional)</label>
+    <textarea id="campaign_message" name="campaign_message" rows="2" placeholder="e.g. This screener is confidential. Please do not share.">{{.Data.CampaignMessage}}</textarea>
+    <small class="text-muted">Shown on the download page above the download button.</small>
+  </div>
+
+  <details class="form-group" style="margin-bottom:1.5rem;">
+    <summary style="cursor:pointer;font-weight:600;">Access Controls (optional)</summary>
+    <div style="padding:0.75rem 0;">
+      <div class="form-group">
+        <label for="download_password">Download Password</label>
+        <input type="text" id="download_password" name="download_password" placeholder="Leave blank for no password" value="{{.Data.DownloadPassword}}" autocomplete="off">
+        <small class="text-muted">Recipients must enter this password before downloading. Share it out-of-band.</small>
+      </div>
+
+      <div class="form-group">
+        <label for="ip_allowlist">IP Allowlist (CIDR ranges, one per line)</label>
+        <textarea id="ip_allowlist" name="ip_allowlist" rows="3" placeholder="e.g. 10.0.0.0/8&#10;192.168.1.0/24">{{.Data.IPAllowlist}}</textarea>
+        <small class="text-muted">Leave blank to allow all IPs. Supports IPv4 and IPv6 CIDR notation.</small>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label for="access_start">Access Window Start (optional)</label>
+          <input type="datetime-local" id="access_start" name="access_start" value="{{.Data.AccessStart}}">
+        </div>
+        <div class="form-group">
+          <label for="access_end">Access Window End (optional)</label>
+          <input type="datetime-local" id="access_end" name="access_end" value="{{.Data.AccessEnd}}">
+        </div>
+      </div>
+    </div>
+  </details>
 
   <button type="submit" class="btn btn-primary">Create Campaign</button>
   <a href="/campaigns" class="btn btn-secondary">Cancel</a>

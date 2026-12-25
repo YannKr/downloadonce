@@ -84,6 +84,11 @@ function connectTokenSSE(tokenID) {
         window.location.reload();
     });
 
+    es.addEventListener("token_failed", function() {
+        es.close();
+        window.location.reload();
+    });
+
     es.onerror = function() {
         // Reconnect handled automatically by EventSource
     };

@@ -78,12 +78,16 @@ func hostOnly(addr string) string {
 // SecurityHeaders sets the response headers that cost nothing and close off
 // clickjacking, MIME sniffing and referrer leakage of download links. HSTS is
 // only sent when the site is configured for HTTPS.
+//
+// The referrer policy is same-origin, not no-referrer. Both keep /d/ links from
+// reaching other sites, but no-referrer also makes browsers send "Origin: null"
+// with the site's own forms, which the CSRF check then refuses.
 func (h *Handler) SecurityHeaders(next http.Handler) http.Handler {
 	https := strings.HasPrefix(h.Cfg.BaseURL, "https")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Referrer-Policy", "same-origin")
 		if https {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
@@ -220,7 +224,7 @@ func (h *Handler) apiRateLimit(rl *RateLimiter) func(http.Handler) http.Handler 
 
 func (h *Handler) RequireSetup(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/setup" || r.URL.Path == "/static/style.css" {
+		if r.URL.Path == "/setup" || strings.HasPrefix(r.URL.Path, "/static/") {
 			next.ServeHTTP(w, r)
 			return
 		}

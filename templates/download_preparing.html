@@ -11,6 +11,9 @@
   </div>
 </div>
 <script>
-  connectTokenSSE("{{.Data.TokenID}}");
+  // sse.js is deferred, so it only runs after this inline script.
+  document.addEventListener("DOMContentLoaded", function() {
+    connectTokenSSE("{{.Data.TokenID}}");
+  });
 </script>
 {{end}}

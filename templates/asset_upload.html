@@ -9,8 +9,8 @@
 <div id="tab-file">
   <div id="upload-area">
     <div class="form-group">
-      <label for="file-input">Select file (video or image)</label>
-      <input type="file" id="file-input" accept="video/*,image/*">
+      <label for="file-input">Select file (video, image, or PDF)</label>
+      <input type="file" id="file-input" accept="video/*,image/*,application/pdf,.pdf">
     </div>
     <div id="upload-progress-wrap" style="display:none">
       <div class="progress-bar">
@@ -37,7 +37,7 @@
              placeholder="https://example.com/video.mp4"
              value="{{if .Data}}{{.Data.URLValue}}{{end}}" required
              style="width:100%;max-width:600px">
-      <small class="text-muted">The server will download this file directly. Supported: video and image formats.</small>
+      <small class="text-muted">The server will download this file directly. Supported: video, image, and PDF formats.</small>
     </div>
     <div style="display:flex;gap:.5rem;align-items:center">
       <button type="submit" class="btn btn-primary" id="url-submit-btn">Import</button>

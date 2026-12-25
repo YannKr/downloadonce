@@ -12,31 +12,44 @@ import (
 	"github.com/YannKr/downloadonce/internal/auth"
 	"github.com/YannKr/downloadonce/internal/db"
 	"github.com/YannKr/downloadonce/internal/model"
+	"github.com/YannKr/downloadonce/internal/watermark"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
 
 type campaignNewData struct {
-	Assets         []model.Asset
-	Recipients     []model.Recipient
-	Groups         []model.RecipientGroupSummary
-	Name           string
-	AssetID        string
-	MaxDownloads   string
-	ExpiresAt      string
-	SelectedIDs    map[string]bool
-	SelectedGroups map[string]bool
-	VisibleWM      bool
-	InvisibleWM    bool
+	Assets           []model.Asset
+	Recipients       []model.Recipient
+	Groups           []model.RecipientGroupSummary
+	Name             string
+	AssetID          string   // backward compat for single-asset
+	SelectedAssetIDs []string // multi-asset selection
+	MaxDownloads     string
+	ExpiresAt        string
+	SelectedIDs      map[string]bool
+	SelectedGroups   map[string]bool
+	VisibleWM        bool
+	InvisibleWM      bool
+	// Access controls
+	DownloadPassword   string
+	IPAllowlist        string
+	AccessStart        string
+	AccessEnd          string
+	RequireEmailVerify bool
+	// Branding
+	CampaignMessage string
 }
 
 type campaignDetailData struct {
 	Campaign            model.CampaignSummary
-	Asset               model.Asset
+	Asset               model.Asset   // primary asset (first in list, backward compat)
+	Assets              []model.Asset // all campaign assets
 	Tokens              []model.TokenWithRecipient
 	Jobs                map[string]model.Job // keyed by token_id
 	BaseURL             string
 	AvailableRecipients []model.Recipient
+	AssetAnalytics      []db.AssetAnalytics // per-asset download breakdown
+	StorageEstimate     string              // human-readable storage estimate
 }
 
 func (h *Handler) CampaignList(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +87,14 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 	accountID := auth.AccountFromContext(r.Context())
 	r.ParseForm()
 
-	assetID := r.FormValue("asset_id")
+	// Support both multi-asset (asset_ids[]) and single-asset (asset_id) form fields
+	assetIDs := r.Form["asset_ids"]
+	if len(assetIDs) == 0 {
+		if single := r.FormValue("asset_id"); single != "" {
+			assetIDs = []string{single}
+		}
+	}
+
 	name := strings.TrimSpace(r.FormValue("name"))
 	recipientIDs := h.ownedRecipientIDs(r.Form["recipient_ids"], accountID)
 	groupIDs := r.Form["group_ids"]
@@ -98,7 +118,7 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if assetID == "" || name == "" || len(finalIDs) == 0 {
+	if len(assetIDs) == 0 || name == "" || len(finalIDs) == 0 {
 		assets, _ := db.ListAssets(h.DB, accountID, false)
 		recipients, _ := db.ListRecipients(h.DB, accountID, false)
 		groups, _ := db.ListRecipientGroups(h.DB, accountID)
@@ -113,34 +133,51 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 		h.render(w, r, "campaign_new.html", PageData{
 			Title: "New Campaign", Authenticated: true,
 			IsAdmin: auth.IsAdmin(r.Context()), UserName: auth.NameFromContext(r.Context()),
-			Error: "Asset, name, and at least one recipient or group are required.",
+			Error: "At least one asset, a name, and at least one recipient or group are required.",
 			Data: campaignNewData{
-				Assets:         assets,
-				Recipients:     recipients,
-				Groups:         groups,
-				Name:           name,
-				AssetID:        assetID,
-				MaxDownloads:   r.FormValue("max_downloads"),
-				ExpiresAt:      r.FormValue("expires_at"),
-				SelectedIDs:    selected,
-				SelectedGroups: selectedGroups,
-				VisibleWM:      r.FormValue("visible_wm") == "on",
-				InvisibleWM:    r.FormValue("invisible_wm") == "on",
+				Assets:           assets,
+				Recipients:       recipients,
+				Groups:           groups,
+				Name:             name,
+				SelectedAssetIDs: assetIDs,
+				MaxDownloads:     r.FormValue("max_downloads"),
+				ExpiresAt:        r.FormValue("expires_at"),
+				SelectedIDs:      selected,
+				SelectedGroups:   selectedGroups,
+				VisibleWM:        r.FormValue("visible_wm") == "on",
+				InvisibleWM:      r.FormValue("invisible_wm") == "on",
+				DownloadPassword: r.FormValue("download_password"),
+				IPAllowlist:      r.FormValue("ip_allowlist"),
+				AccessStart:      r.FormValue("access_start"),
+				AccessEnd:        r.FormValue("access_end"),
+				CampaignMessage:  r.FormValue("campaign_message"),
 			},
 		})
 		return
 	}
 
-	asset, err := db.GetAsset(h.DB, assetID)
-	if err != nil || asset == nil || asset.AccountID != accountID {
-		http.Error(w, "Invalid asset", 400)
+	// Validate all assets exist and belong to the caller. An asset id from
+	// the form is not enough on its own: another account's asset is treated
+	// exactly like one that does not exist.
+	var validAssets []model.Asset
+	for _, aid := range assetIDs {
+		asset, err := db.GetAsset(h.DB, aid)
+		if err != nil || asset == nil || asset.AccountID != accountID {
+			slog.Warn("campaign create: invalid asset_id", "asset_id", aid)
+			continue
+		}
+		validAssets = append(validAssets, *asset)
+	}
+	if len(validAssets) == 0 {
+		http.Error(w, "No valid assets selected", 400)
 		return
 	}
 
+	// Use first asset as the legacy asset_id on campaigns table
 	campaign := &model.Campaign{
 		ID:          uuid.New().String(),
 		AccountID:   accountID,
-		AssetID:     assetID,
+		AssetID:     validAssets[0].ID,
 		Name:        name,
 		VisibleWM:   r.FormValue("visible_wm") == "on",
 		InvisibleWM: r.FormValue("invisible_wm") == "on",
@@ -161,10 +198,52 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Access controls
+	if pw := strings.TrimSpace(r.FormValue("download_password")); pw != "" {
+		hash, err := HashDownloadPassword(pw)
+		if err != nil {
+			slog.Error("hash download password", "error", err)
+		} else {
+			campaign.DownloadPasswordHash = hash
+		}
+	}
+	if ipRaw := strings.TrimSpace(r.FormValue("ip_allowlist")); ipRaw != "" {
+		cidrJSON, err := ParseCIDRList(ipRaw)
+		if err != nil {
+			slog.Warn("invalid CIDR input", "error", err)
+		} else {
+			campaign.IPAllowlist = cidrJSON
+		}
+	}
+	if start := r.FormValue("access_start"); start != "" {
+		if t, err := time.Parse("2006-01-02T15:04", start); err == nil {
+			campaign.AccessStart = &t
+		}
+	}
+	if end := r.FormValue("access_end"); end != "" {
+		if t, err := time.Parse("2006-01-02T15:04", end); err == nil {
+			campaign.AccessEnd = &t
+		}
+	}
+	campaign.CampaignMessage = strings.TrimSpace(r.FormValue("campaign_message"))
+
 	if err := db.CreateCampaign(h.DB, campaign); err != nil {
 		slog.Error("create campaign", "error", err)
 		http.Error(w, "Internal error", 500)
 		return
+	}
+
+	// Link assets to campaign via campaign_assets
+	for i, asset := range validAssets {
+		ca := &model.CampaignAsset{
+			ID:         uuid.New().String(),
+			CampaignID: campaign.ID,
+			AssetID:    asset.ID,
+			SortOrder:  i,
+		}
+		if err := db.AddCampaignAsset(h.DB, ca); err != nil {
+			slog.Error("add campaign asset", "error", err, "asset_id", asset.ID)
+		}
 	}
 
 	for _, rid := range finalIDs {
@@ -202,7 +281,7 @@ func (h *Handler) CampaignDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get campaign summary for display (use showAll for admin, filtered for member)
-	campaigns, _ := db.ListCampaigns(h.DB, accountID, isAdmin, false)
+	campaigns, _ := db.ListCampaigns(h.DB, accountID, isAdmin, campaign.State == "ARCHIVED")
 	var cs *model.CampaignSummary
 	for i := range campaigns {
 		if campaigns[i].ID == id {
@@ -214,9 +293,20 @@ func (h *Handler) CampaignDetail(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// The summary query leaves out the access controls the page shows.
+	cs.Campaign = *campaign
 
-	asset, _ := db.GetAsset(h.DB, cs.AssetID)
-	if asset == nil {
+	// Load campaign assets (multi-asset)
+	campaignAssets, _ := db.ListCampaignAssets(h.DB, id)
+
+	// Fallback to legacy asset_id if no campaign_assets exist
+	var primaryAsset *model.Asset
+	if len(campaignAssets) > 0 {
+		primaryAsset = &campaignAssets[0]
+	} else {
+		primaryAsset, _ = db.GetAsset(h.DB, cs.AssetID)
+	}
+	if primaryAsset == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -234,7 +324,9 @@ func (h *Handler) CampaignDetail(w http.ResponseWriter, r *http.Request) {
 	{
 		jobs, _ := db.ListJobsByCampaign(h.DB, id)
 		for _, j := range jobs {
-			if j.State == "PENDING" || j.State == "RUNNING" || j.State == "FAILED" {
+			// One row stands for all of a recipient's files, so a failed one wins:
+			// it is what holds the link back.
+			if j.State == "FAILED" || ((j.State == "PENDING" || j.State == "RUNNING") && jobMap[j.TokenID].State != "FAILED") {
 				jobMap[j.TokenID] = j
 			}
 		}
@@ -253,13 +345,30 @@ func (h *Handler) CampaignDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Per-asset analytics (for multi-asset campaigns)
+	assetAnalytics, _ := db.AssetAnalyticsByCampaign(h.DB, id)
+
+	// Storage estimate: sum of asset sizes * recipient count * compression factor
+	var totalAssetBytes int64
+	for _, a := range campaignAssets {
+		totalAssetBytes += a.FileSize
+	}
+	if totalAssetBytes == 0 && primaryAsset != nil {
+		totalAssetBytes = primaryAsset.FileSize
+	}
+	estimatedBytes := int64(float64(totalAssetBytes) * float64(len(tokens)) * h.Cfg.WMCompressionFactor)
+	storageEstimate := formatStorageEstimate(estimatedBytes)
+
 	h.renderAuth(w, r, "campaign_detail.html", cs.Name, campaignDetailData{
 		Campaign:            *cs,
-		Asset:               *asset,
+		Asset:               *primaryAsset,
+		Assets:              campaignAssets,
 		Tokens:              tokens,
 		Jobs:                jobMap,
 		BaseURL:             h.Cfg.BaseURL,
 		AvailableRecipients: available,
+		AssetAnalytics:      assetAnalytics,
+		StorageEstimate:     storageEstimate,
 	})
 }
 
@@ -284,28 +393,33 @@ func (h *Handler) CampaignPublish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	asset, err := db.GetAsset(h.DB, campaign.AssetID)
-	if err != nil || asset == nil {
-		http.Error(w, "Asset not found", 500)
-		return
+	// Load campaign assets (multi-asset)
+	assets, _ := db.ListCampaignAssets(h.DB, id)
+	if len(assets) == 0 {
+		// Fallback to legacy single asset_id
+		asset, err := db.GetAsset(h.DB, campaign.AssetID)
+		if err != nil || asset == nil {
+			http.Error(w, "Asset not found", 500)
+			return
+		}
+		assets = []model.Asset{*asset}
 	}
 
-	jobType := "watermark_video"
-	if asset.AssetType == "image" {
-		jobType = "watermark_image"
-	}
-
-	// Set campaign to PROCESSING and enqueue one watermark job per token
+	// Set campaign to PROCESSING and enqueue one watermark job per (token, asset) combination
 	db.SetCampaignPublished(h.DB, id)
 	for _, t := range tokens {
-		job := &model.Job{
-			ID:         uuid.New().String(),
-			JobType:    jobType,
-			CampaignID: id,
-			TokenID:    t.ID,
-		}
-		if err := db.EnqueueJob(h.DB, job); err != nil {
-			slog.Error("enqueue watermark job", "error", err, "token", t.ID)
+		for _, asset := range assets {
+			jobType := watermark.JobTypeForAsset(asset.AssetType)
+			job := &model.Job{
+				ID:         uuid.New().String(),
+				JobType:    jobType,
+				CampaignID: id,
+				TokenID:    t.ID,
+				AssetID:    asset.ID,
+			}
+			if err := db.EnqueueJob(h.DB, job); err != nil {
+				slog.Error("enqueue watermark job", "error", err, "token", t.ID, "asset", asset.ID)
+			}
 		}
 	}
 	db.InsertAuditLog(h.DB, accountID, "campaign_published", "campaign", id, campaign.Name, r.RemoteAddr)
@@ -402,18 +516,24 @@ func (h *Handler) CampaignClone(w http.ResponseWriter, r *http.Request) {
 	}
 
 	newCampaign := &model.Campaign{
-		ID:           uuid.New().String(),
-		AccountID:    accountID,
-		AssetID:      assetID,
-		Name:         name,
-		MaxDownloads: src.MaxDownloads,
-		ExpiresAt:    newExpiry,
-		VisibleWM:    src.VisibleWM,
-		InvisibleWM:  src.InvisibleWM,
-		State:        "DRAFT",
+		ID:                   uuid.New().String(),
+		AccountID:            accountID,
+		AssetID:              assetID,
+		Name:                 name,
+		MaxDownloads:         src.MaxDownloads,
+		ExpiresAt:            newExpiry,
+		VisibleWM:            src.VisibleWM,
+		InvisibleWM:          src.InvisibleWM,
+		State:                "DRAFT",
+		DownloadPasswordHash: src.DownloadPasswordHash,
+		IPAllowlist:          src.IPAllowlist,
+		AccessStart:          src.AccessStart,
+		AccessEnd:            src.AccessEnd,
+		RequireEmailVerify:   src.RequireEmailVerify,
+		CampaignMessage:      src.CampaignMessage,
 	}
 
-	skipped, err := db.CloneCampaign(h.DB, newCampaign, recipientIDs)
+	skipped, err := db.CloneCampaign(h.DB, newCampaign, recipientIDs, id)
 	if err != nil {
 		slog.Error("clone campaign", "src", id, "error", err)
 		http.Error(w, "Internal error", 500)
@@ -464,7 +584,7 @@ func (h *Handler) CampaignExportLinks(w http.ResponseWriter, r *http.Request) {
 	case "csv":
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition",
-			fmt.Sprintf(`attachment; filename="%s-links.csv"`, safeName))
+			attachment(safeName+"-links.csv"))
 		wr := csv.NewWriter(w)
 		wr.Write([]string{"name", "email", "org", "download_url", "token_state", "download_count"})
 		for _, t := range tokens {
@@ -478,7 +598,7 @@ func (h *Handler) CampaignExportLinks(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Content-Disposition",
-			fmt.Sprintf(`attachment; filename="%s-links.txt"`, safeName))
+			attachment(safeName+"-links.txt"))
 		for _, t := range tokens {
 			fmt.Fprintf(w, "%s <%s> → %s\n",
 				t.RecipientName, t.RecipientEmail, h.Cfg.BaseURL+"/d/"+t.ID)
@@ -512,15 +632,15 @@ func (h *Handler) CampaignAddRecipients(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	asset, err := db.GetAsset(h.DB, campaign.AssetID)
-	if err != nil || asset == nil {
-		http.Error(w, "Asset not found", http.StatusInternalServerError)
-		return
-	}
-
-	jobType := "watermark_video"
-	if asset.AssetType == "image" {
-		jobType = "watermark_image"
+	// Load campaign assets for job creation
+	assets, _ := db.ListCampaignAssets(h.DB, id)
+	if len(assets) == 0 {
+		asset, err := db.GetAsset(h.DB, campaign.AssetID)
+		if err != nil || asset == nil {
+			http.Error(w, "Asset not found", http.StatusInternalServerError)
+			return
+		}
+		assets = []model.Asset{*asset}
 	}
 
 	added := 0
@@ -537,16 +657,20 @@ func (h *Handler) CampaignAddRecipients(w http.ResponseWriter, r *http.Request) 
 			slog.Error("add recipient token", "error", err, "recipient_id", rid)
 			continue
 		}
-		// For published campaigns, immediately enqueue a watermark job
+		// For published campaigns, immediately enqueue watermark jobs for all assets
 		if campaign.State != "DRAFT" {
-			job := &model.Job{
-				ID:         uuid.New().String(),
-				JobType:    jobType,
-				CampaignID: campaign.ID,
-				TokenID:    token.ID,
-			}
-			if err := db.EnqueueJob(h.DB, job); err != nil {
-				slog.Error("enqueue watermark job for new token", "error", err, "token", token.ID)
+			for _, asset := range assets {
+				jobType := watermark.JobTypeForAsset(asset.AssetType)
+				job := &model.Job{
+					ID:         uuid.New().String(),
+					JobType:    jobType,
+					CampaignID: campaign.ID,
+					TokenID:    token.ID,
+					AssetID:    asset.ID,
+				}
+				if err := db.EnqueueJob(h.DB, job); err != nil {
+					slog.Error("enqueue watermark job for new token", "error", err, "token", token.ID, "asset", asset.ID)
+				}
 			}
 		}
 		added++
@@ -573,21 +697,15 @@ func (h *Handler) TokenRetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	job, err := db.GetJobByTokenInCampaign(h.DB, tokenID, campaignID)
-	if err != nil || job == nil {
-		setFlash(w, "Job not found.")
-		http.Redirect(w, r, "/campaigns/"+campaignID, http.StatusSeeOther)
-		return
-	}
-	if job.State != "FAILED" {
-		setFlash(w, "Token is not in a failed state.")
-		http.Redirect(w, r, "/campaigns/"+campaignID, http.StatusSeeOther)
-		return
-	}
-
-	if err := db.ResetJobForManualRetry(h.DB, job.ID); err != nil {
+	n, err := db.RetryFailedJobs(h.DB, tokenID, campaignID)
+	if err != nil {
 		slog.Error("manual retry", "error", err)
 		setFlash(w, "Retry failed.")
+		http.Redirect(w, r, "/campaigns/"+campaignID, http.StatusSeeOther)
+		return
+	}
+	if n == 0 {
+		setFlash(w, "Nothing to retry for this recipient.")
 		http.Redirect(w, r, "/campaigns/"+campaignID, http.StatusSeeOther)
 		return
 	}
@@ -624,4 +742,20 @@ func (h *Handler) CampaignArchive(w http.ResponseWriter, r *http.Request) {
 	db.InsertAuditLog(h.DB, accountID, "campaign_archived", "campaign", id, campaign.Name, r.RemoteAddr)
 	setFlash(w, "Campaign archived.")
 	http.Redirect(w, r, "/campaigns", http.StatusSeeOther)
+}
+
+func formatStorageEstimate(bytes int64) string {
+	if bytes <= 0 {
+		return ""
+	}
+	switch {
+	case bytes >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(bytes)/float64(1<<30))
+	case bytes >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(bytes)/float64(1<<20))
+	case bytes >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(bytes)/float64(1<<10))
+	default:
+		return fmt.Sprintf("%d B", bytes)
+	}
 }

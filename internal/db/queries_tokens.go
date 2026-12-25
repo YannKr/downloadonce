@@ -51,7 +51,7 @@ func ListTokensByCampaign(database *sql.DB, campaignID string) ([]model.TokenWit
 		SELECT t.id, t.campaign_id, t.recipient_id, t.max_downloads, t.download_count,
 		  t.state, t.watermarked_path, t.sha256_output, t.output_size_bytes, t.expires_at, t.created_at,
 		  r.name, r.email, r.org,
-		  (SELECT MAX(de.downloaded_at) FROM download_events de WHERE de.token_id = t.id) AS last_download
+		  (SELECT MAX(de.downloaded_at) FROM download_events de WHERE de.token_id = t.id AND de.event_type = 'download') AS last_download
 		FROM download_tokens t
 		JOIN recipients r ON r.id = t.recipient_id
 		WHERE t.campaign_id = ?
@@ -90,10 +90,12 @@ func ListTokensByCampaign(database *sql.DB, campaignID string) ([]model.TokenWit
 	return tokens, rows.Err()
 }
 
+// ActivateToken makes a token downloadable once its files are ready. A token
+// that was revoked or expired while its files were being made stays that way.
 func ActivateToken(database *sql.DB, id, watermarkedPath, sha256 string, sizeBytes int64) error {
 	_, err := database.Exec(
 		`UPDATE download_tokens SET state = 'ACTIVE', watermarked_path = ?, sha256_output = ?, output_size_bytes = ?
-		 WHERE id = ?`,
+		 WHERE id = ? AND state IN ('PENDING', 'ACTIVE')`,
 		watermarkedPath, sha256, sizeBytes, id,
 	)
 	return err

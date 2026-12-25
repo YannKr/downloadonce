@@ -53,11 +53,7 @@ func (h *Handler) APIDetectSubmit(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 
 	ext := strings.ToLower(filepath.Ext(header.Filename))
-	allowed := map[string]bool{
-		".jpg": true, ".jpeg": true, ".png": true, ".webp": true,
-		".mp4": true, ".mkv": true, ".avi": true, ".mov": true, ".webm": true,
-	}
-	if !allowed[ext] {
+	if !detectExtensions[ext] {
 		renderJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "unsupported file type")
 		return
 	}

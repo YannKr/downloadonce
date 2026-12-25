@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"encoding/csv"
 	"net/http"
+	"net/mail"
 	"strings"
 
 	"github.com/YannKr/downloadonce/internal/auth"
@@ -74,6 +76,25 @@ func (h *Handler) RecipientCreate(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/recipients", http.StatusSeeOther)
 }
 
+// splitRecipientLine splits "Name, Email, Org". Spreadsheets put quotes round a
+// name that has a comma in it.
+func splitRecipientLine(line string) []string {
+	if strings.HasPrefix(line, `"`) {
+		cr := csv.NewReader(strings.NewReader(line))
+		cr.TrimLeadingSpace = true
+		if record, err := cr.Read(); err == nil {
+			return record
+		}
+	}
+	return strings.SplitN(line, ",", 3)
+}
+
+// validEmail reports whether s is a bare address, such as ana@example.com.
+func validEmail(s string) bool {
+	addr, err := mail.ParseAddress(s)
+	return err == nil && addr.Address == s
+}
+
 func (h *Handler) RecipientImport(w http.ResponseWriter, r *http.Request) {
 	accountID := auth.AccountFromContext(r.Context())
 	bulk := r.FormValue("bulk")
@@ -85,8 +106,9 @@ func (h *Handler) RecipientImport(w http.ResponseWriter, r *http.Request) {
 		if line == "" {
 			continue
 		}
-		parts := strings.SplitN(line, ",", 3)
+		parts := splitRecipientLine(line)
 		if len(parts) < 2 {
+			skipped++
 			continue
 		}
 		name := strings.TrimSpace(parts[0])
@@ -95,7 +117,8 @@ func (h *Handler) RecipientImport(w http.ResponseWriter, r *http.Request) {
 		if len(parts) == 3 {
 			org = strings.TrimSpace(parts[2])
 		}
-		if name == "" || email == "" {
+		if name == "" || !validEmail(email) {
+			skipped++
 			continue
 		}
 

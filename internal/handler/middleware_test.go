@@ -139,7 +139,7 @@ func TestSecurityHeaders(t *testing.T) {
 	for header, want := range map[string]string{
 		"X-Content-Type-Options":    "nosniff",
 		"X-Frame-Options":           "DENY",
-		"Referrer-Policy":           "no-referrer",
+		"Referrer-Policy":           "same-origin",
 		"Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 	} {
 		if got := rec.Header().Get(header); got != want {

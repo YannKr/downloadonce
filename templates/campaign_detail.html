@@ -32,10 +32,17 @@
 {{end}}
 
 <div class="detail-grid">
+  {{if gt (len .Data.Assets) 1}}
+  <div class="detail-item">
+    <span class="detail-label">Assets</span>
+    <span>{{len .Data.Assets}} files</span>
+  </div>
+  {{else}}
   <div class="detail-item">
     <span class="detail-label">Asset</span>
     <span class="detail-value-truncate">{{.Data.Asset.OriginalName}} ({{.Data.Asset.AssetType}})</span>
   </div>
+  {{end}}
   <div class="detail-item">
     <span class="detail-label">Recipients</span>
     <span>{{.Data.Campaign.RecipientCount}}</span>
@@ -60,7 +67,75 @@
     <span>{{derefInt .Data.Campaign.MaxDownloads}} per recipient</span>
   </div>
   {{end}}
+  {{if .Data.StorageEstimate}}
+  <div class="detail-item">
+    <span class="detail-label">Est. Storage</span>
+    <span>{{.Data.StorageEstimate}}</span>
+  </div>
+  {{end}}
 </div>
+
+{{if or .Data.Campaign.Campaign.HasPasswordProtection .Data.Campaign.Campaign.HasIPAllowlist .Data.Campaign.Campaign.HasAccessWindow .Data.Campaign.Campaign.RequireEmailVerify}}
+<div class="detail-grid" style="margin-top:0.5rem;">
+  <div class="detail-item" style="grid-column:1/-1;">
+    <span class="detail-label">Access Controls</span>
+    <span>
+      {{if .Data.Campaign.Campaign.HasPasswordProtection}}<span class="badge badge-info">Password</span> {{end}}
+      {{if .Data.Campaign.Campaign.HasIPAllowlist}}<span class="badge badge-info">IP Restriction</span> {{end}}
+      {{if .Data.Campaign.Campaign.HasAccessWindow}}<span class="badge badge-info">Time Window</span> {{end}}
+      {{if .Data.Campaign.Campaign.RequireEmailVerify}}<span class="badge badge-yellow" title="Email codes are not implemented. Use a password instead.">Email code: not active</span> {{end}}
+    </span>
+  </div>
+</div>
+{{end}}
+
+{{if gt (len .Data.Assets) 1}}
+<h2>Campaign Assets</h2>
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Name</th>
+      <th>Type</th>
+      <th>Size</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{range $idx, $asset := .Data.Assets}}
+    <tr>
+      <td>{{inc $idx}}</td>
+      <td>{{$asset.OriginalName}}</td>
+      <td>{{$asset.AssetType}}</td>
+      <td>{{formatBytes $asset.FileSize}}</td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+{{end}}
+
+{{if .Data.AssetAnalytics}}
+<h2>Downloads by Asset</h2>
+<table>
+  <thead>
+    <tr>
+      <th>Asset</th>
+      <th>Type</th>
+      <th>Downloads</th>
+      <th>Last Download</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{range .Data.AssetAnalytics}}
+    <tr>
+      <td>{{.AssetName}}</td>
+      <td>{{.AssetType}}</td>
+      <td>{{.Downloads}}</td>
+      <td>{{formatTimePtr .LastDownload}}</td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+{{end}}
 
 {{if or (eq .Data.Campaign.State "READY") (eq .Data.Campaign.State "PROCESSING") (eq .Data.Campaign.State "EXPIRED") (eq .Data.Campaign.State "PARTIAL") (eq .Data.Campaign.State "FAILED")}}
 <div class="export-bar" style="margin-bottom:1rem;">
@@ -92,6 +167,7 @@ async function copyLinksToClipboard() {
     <tr>
       <th>Recipient</th>
       <th>Email</th>
+      <th title="Printed faintly on this recipient's copy">Copy ID</th>
       <th>State</th>
       <th>Progress</th>
       <th>Downloads</th>
@@ -105,6 +181,7 @@ async function copyLinksToClipboard() {
     <tr id="token-{{.ID}}" data-token-id="{{.ID}}">
       <td>{{.RecipientName}}</td>
       <td>{{.RecipientEmail}}</td>
+      <td><code>{{copyID .ID}}</code></td>
       <td id="state-{{.ID}}">{{stateBadge .State}}</td>
       <td id="progress-cell-{{.ID}}">
         {{if eq .State "ACTIVE"}}
@@ -145,7 +222,7 @@ async function copyLinksToClipboard() {
         {{end}}
       </td>
       <td>
-        {{if eq .State "ACTIVE"}}
+        {{if or (eq .State "ACTIVE") (and (eq .State "PENDING") (ne $.Data.Campaign.State "DRAFT"))}}
         <form method="POST" action="/campaigns/{{$.Data.Campaign.ID}}/tokens/{{.ID}}/revoke"
               onsubmit="return confirm('Revoke this token?')">
           {{$.CSRFField}}
@@ -209,6 +286,9 @@ async function copyLinksToClipboard() {
 <a href="/campaigns" class="btn btn-secondary">Back to Campaigns</a>
 
 <script>
-  connectCampaignSSE("{{.Data.Campaign.ID}}");
+  // sse.js is deferred, so it only runs after this inline script.
+  document.addEventListener("DOMContentLoaded", function() {
+    connectCampaignSSE("{{.Data.Campaign.ID}}");
+  });
 </script>
 {{end}}

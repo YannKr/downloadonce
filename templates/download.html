@@ -1,16 +1,49 @@
 {{define "content"}}
-<div class="download-page">
+{{if .Data.Branding.Color}}
+<style>
+  :root {
+    --brand-color: {{.Data.Branding.Color}};
+    --brand-accent: {{.Data.Branding.Accent}};
+  }
+  .brand-header { background: var(--brand-color); color: #fff; padding: 1rem 1.5rem; display: flex; align-items: center; gap: 1rem; border-radius: 8px 8px 0 0; }
+  .brand-header img { max-height: 40px; max-width: 200px; }
+  .brand-header .brand-name { font-size: 1.1rem; font-weight: 600; }
+  .branded .btn-primary { background: var(--brand-accent); border-color: var(--brand-accent); }
+  .branded .btn-primary:hover { filter: brightness(1.1); }
+  .brand-footer { text-align: center; color: var(--text-muted, #888); font-size: 0.8rem; margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--border, #ddd); }
+  .campaign-message { background: var(--bg-muted, #f5f5f5); padding: 0.75rem 1rem; border-radius: 6px; margin-bottom: 1rem; font-style: italic; }
+</style>
+{{end}}
+<div class="download-page branded">
+  {{if or .Data.Branding.LogoURL .Data.Branding.Name}}
+  <div class="brand-header">
+    {{if .Data.Branding.LogoURL}}<img src="{{.Data.Branding.LogoURL}}" alt="{{.Data.Branding.Name}}">{{end}}
+    {{if .Data.Branding.Name}}<span class="brand-name">{{.Data.Branding.Name}}</span>{{end}}
+  </div>
+  {{end}}
+
   <h1>{{.Data.Campaign.Name}}</h1>
 
   <div class="download-card">
+    {{if .Data.Branding.Message}}
+    <div class="campaign-message">{{.Data.Branding.Message}}</div>
+    {{end}}
+
     <div class="download-info">
       <p>Prepared for: <strong>{{.Data.Recipient.Name}}</strong></p>
+      {{if gt (len .Data.Assets) 1}}
+      <p>Files: {{len .Data.Assets}} assets</p>
+      {{else if .Data.Asset}}
       <p>File: {{.Data.Asset.OriginalName}} ({{formatBytes .Data.Asset.FileSize}})</p>
       {{if .Data.Asset.Duration}}
       <p>Duration: {{formatDuration .Data.Asset.Duration}}</p>
       {{end}}
       {{if .Data.Asset.Width}}
       <p>Resolution: {{derefInt64 .Data.Asset.Width}}x{{derefInt64 .Data.Asset.Height}}</p>
+      {{end}}
+      {{if .Data.Asset.PageCount}}
+      <p>Pages: {{derefInt .Data.Asset.PageCount}}</p>
+      {{end}}
       {{end}}
     </div>
 
@@ -19,13 +52,42 @@
       Unauthorized distribution can be traced back to you.
     </div>
 
+    {{if gt (len .Data.Assets) 1}}
+    <table style="width:100%;margin-bottom:1rem;">
+      <thead>
+        <tr>
+          <th>File</th>
+          <th>Type</th>
+          <th>Size</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range $idx, $asset := .Data.Assets}}
+        <tr>
+          <td>{{$asset.OriginalName}}</td>
+          <td>{{$asset.AssetType}}</td>
+          <td>{{formatBytes $asset.FileSize}}</td>
+          <td>{{if not $.Data.ZipOnly}}<a href="/d/{{$.Data.Token.ID}}/{{$idx}}/file" class="btn btn-sm btn-primary">Download</a>{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+    {{if .Data.ZipOnly}}<p>This link does not have enough downloads left to fetch each file by itself, so they come together in one ZIP file.</p>{{end}}
+    <a href="/d/{{.Data.Token.ID}}/zip" class="btn btn-primary btn-lg">Download All as ZIP</a>
+    {{else}}
     <a href="/d/{{.Data.Token.ID}}/file" class="btn btn-primary btn-lg">Download File</a>
+    {{end}}
 
     {{if .Data.Token.MaxDownloads}}
     <p class="text-muted">Downloads: {{.Data.Token.DownloadCount}} / {{derefInt .Data.Token.MaxDownloads}}</p>
     {{end}}
     {{if .Data.Token.ExpiresAt}}
     <p class="text-muted">Expires: {{formatTimePtr .Data.Token.ExpiresAt}}</p>
+    {{end}}
+
+    {{if .Data.Branding.Footer}}
+    <div class="brand-footer">{{.Data.Branding.Footer}}</div>
     {{end}}
   </div>
 </div>

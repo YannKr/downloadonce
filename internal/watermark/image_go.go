@@ -95,23 +95,11 @@ func GoInvisibleImageEmbed(ctx context.Context, inputPath, outputPath, payloadHe
 			fullH, fullW, h, w, numBlocks, wmLen)
 	}
 
-	// Extract pixels as YUV float64 planes for the trimmed region.
-	yPlane, uPlane, vPlane := extractYUVPlanes(img, h, w)
-
-	// Process U channel (channel index 1 in YUV) with scale 36.
-	modifiedU, err := embedChannelDwtDctSvd(uPlane, bits, wmLen, wmScale)
-	if err != nil {
+	if err := embedBands(img, h, w, bits, 0, wmScale); err != nil {
 		return fmt.Errorf("go invisible embed: %w", err)
 	}
 
-	// Reconstruct image with modified U channel.
-	out := image.NewNRGBA(bounds)
-	// Copy original pixels first.
-	draw.Draw(out, bounds, img, bounds.Min, draw.Src)
-	// Overwrite the trimmed region with modified YUV.
-	putYUVPlanes(out, yPlane, modifiedU, vPlane, h, w)
-
-	return saveImage(out, outputPath, jpegQuality)
+	return saveImage(img, outputPath, jpegQuality)
 }
 
 // GoInvisibleImageDetect extracts the DWT-DCT-SVD watermark from an image file.
@@ -134,31 +122,87 @@ func GoInvisibleImageDetect(ctx context.Context, inputPath string, payloadLength
 		return "", fmt.Errorf("go invisible detect: image too small")
 	}
 
-	_, uPlane, _ := extractYUVPlanes(img, h, w)
-
-	bits, err := detectChannelDwtDctSvd(uPlane, wmLen, wmScale)
-	if err != nil {
-		return "", fmt.Errorf("go invisible detect: %w", err)
-	}
+	_, bits := detectBands(img, h, w, wmLen, 0, wmScale)
 
 	payload := bitsToBytes(bits)
 	return hex.EncodeToString(payload), nil
 }
 
+// bandRows is the pixel height of one row of blocks: a 4x4 block in the LL
+// subband covers 8x8 pixels. No block depends on pixels outside its own band, so
+// the image is processed band by band. Whole planes of float64 took several
+// gigabytes for a 60-megapixel photo.
+const bandRows = 2 * wmBlockSize
+
+// embedBands writes the bits into the first h rows and w columns of img. A
+// scale of 0 leaves that channel alone.
+func embedBands(img *image.NRGBA, h, w int, bits []int, scaleY, scaleU float64) error {
+	next := 0 // index of the band's first block, counted over the whole image
+	for top := 0; top < h; top += bandRows {
+		rows := min(bandRows, h-top)
+		band := subImage(img, top, rows)
+		yPlane, uPlane, vPlane := extractYUVPlanes(band, rows, w)
+		var err error
+		if scaleY > 0 {
+			if yPlane, err = embedChannelDwtDctSvd(yPlane, bits, next, scaleY); err != nil {
+				return err
+			}
+		}
+		if scaleU > 0 {
+			if uPlane, err = embedChannelDwtDctSvd(uPlane, bits, next, scaleU); err != nil {
+				return err
+			}
+		}
+		putYUVPlanes(band, yPlane, uPlane, vPlane, rows, w)
+		next += (rows / bandRows) * (w / bandRows)
+	}
+	return nil
+}
+
+// detectBands reads wmLen bits from the Y and U channels. The result for a
+// channel whose scale is 0 is nil.
+func detectBands(img *image.NRGBA, h, w, wmLen int, scaleY, scaleU float64) (yBits, uBits []int) {
+	yVotes, uVotes := newVotes(wmLen), newVotes(wmLen)
+	next := 0
+	for top := 0; top < h; top += bandRows {
+		rows := min(bandRows, h-top)
+		yPlane, uPlane, _ := extractYUVPlanes(subImage(img, top, rows), rows, w)
+		if scaleY > 0 {
+			yVotes.addChannel(yPlane, next, scaleY)
+		}
+		if scaleU > 0 {
+			uVotes.addChannel(uPlane, next, scaleU)
+		}
+		next += (rows / bandRows) * (w / bandRows)
+	}
+	if scaleY > 0 {
+		yBits = yVotes.bits()
+	}
+	if scaleU > 0 {
+		uBits = uVotes.bits()
+	}
+	return yBits, uBits
+}
+
+func subImage(img *image.NRGBA, top, rows int) *image.NRGBA {
+	b := img.Bounds()
+	return img.SubImage(image.Rect(b.Min.X, b.Min.Y+top, b.Max.X, b.Min.Y+top+rows)).(*image.NRGBA)
+}
+
 // embedChannelDwtDctSvd applies the full DWT-DCT-SVD embed pipeline to a single
-// float64 channel plane (h x w).
-func embedChannelDwtDctSvd(plane [][]float64, bits []int, wmLen int, scale float64) ([][]float64, error) {
+// float64 channel plane (h x w), whose first block has the given index.
+func embedChannelDwtDctSvd(plane [][]float64, bits []int, firstBlock int, scale float64) ([][]float64, error) {
 	// Apply 2D Haar DWT.
 	ll, lh, hl, hh := dwt.Forward2D(plane)
 
 	// Embed bits into 4x4 blocks of LL via per-block DCT + SVD.
 	llH := len(ll)
 	llW := len(ll[0])
-	num := 0
+	num := firstBlock
 	for i := 0; i < llH/wmBlockSize; i++ {
 		for j := 0; j < llW/wmBlockSize; j++ {
 			block := extractBlock(ll, i*wmBlockSize, j*wmBlockSize, wmBlockSize)
-			wmBit := bits[num%wmLen]
+			wmBit := bits[num%len(bits)]
 
 			embedded := embedBlockDctSvd(block, wmBit, scale)
 			putBlock(ll, embedded, i*wmBlockSize, j*wmBlockSize, wmBlockSize)
@@ -170,51 +214,43 @@ func embedChannelDwtDctSvd(plane [][]float64, bits []int, wmLen int, scale float
 	return dwt.Inverse2D(ll, lh, hl, hh), nil
 }
 
-// detectChannelDwtDctSvd applies the full DWT-DCT-SVD detect pipeline to a single
-// float64 channel plane. Returns a bit slice of length wmLen.
-func detectChannelDwtDctSvd(plane [][]float64, wmLen int, scale float64) ([]int, error) {
+// votes collects what each block says about the bit it carries.
+type votes struct {
+	ones, total []int
+}
+
+func newVotes(wmLen int) *votes {
+	return &votes{ones: make([]int, wmLen), total: make([]int, wmLen)}
+}
+
+// addChannel applies the detect pipeline to a channel plane, whose first block
+// has the given index.
+func (v *votes) addChannel(plane [][]float64, firstBlock int, scale float64) {
 	ll, _, _, _ := dwt.Forward2D(plane)
-
-	llH := len(ll)
-	llW := len(ll[0])
-
-	// Accumulate scores for each bit position.
-	scores := make([][]float64, wmLen)
-	for i := range scores {
-		scores[i] = make([]float64, 0)
-	}
-
-	num := 0
-	for i := 0; i < llH/wmBlockSize; i++ {
-		for j := 0; j < llW/wmBlockSize; j++ {
+	num := firstBlock
+	for i := 0; i < len(ll)/wmBlockSize; i++ {
+		for j := 0; j < len(ll[0])/wmBlockSize; j++ {
 			block := extractBlock(ll, i*wmBlockSize, j*wmBlockSize, wmBlockSize)
-			score := inferBlockDctSvd(block, scale)
-			wmBit := num % wmLen
-			scores[wmBit] = append(scores[wmBit], score)
+			bit := num % len(v.total)
+			if inferBlockDctSvd(block, scale) > 0.5 {
+				v.ones[bit]++
+			}
+			v.total[bit]++
 			num++
 		}
 	}
+}
 
-	// Average scores and threshold at 0.5.
-	bits := make([]int, wmLen)
-	for k := 0; k < wmLen; k++ {
-		if len(scores[k]) == 0 {
-			bits[k] = 0
-			continue
-		}
-		avg := 0.0
-		for _, s := range scores[k] {
-			avg += s
-		}
-		avg /= float64(len(scores[k]))
-		// Python: bits = (np.array(avgScores) * 255 > 127)
-		if avg*255 > 127 {
+// bits averages the votes. The threshold is Python's:
+// bits = (np.array(avgScores) * 255 > 127)
+func (v *votes) bits() []int {
+	bits := make([]int, len(v.total))
+	for k := range bits {
+		if v.total[k] > 0 && float64(v.ones[k])/float64(v.total[k])*255 > 127 {
 			bits[k] = 1
-		} else {
-			bits[k] = 0
 		}
 	}
-	return bits, nil
+	return bits
 }
 
 // embedBlockDctSvd applies DCT, embeds one bit via SVD modification, then

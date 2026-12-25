@@ -3,11 +3,9 @@ package handler
 import (
 	"io/fs"
 	"net/http"
-	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	"github.com/gorilla/csrf"
 )
 
 func (h *Handler) Routes(staticFS fs.FS, authRL *RateLimiter) chi.Router {
@@ -19,22 +17,7 @@ func (h *Handler) Routes(staticFS fs.FS, authRL *RateLimiter) chi.Router {
 	r.Use(h.SecurityHeaders)
 	r.Use(h.RequireSetup)
 
-	csrfProtect := csrf.Protect(
-		[]byte(h.Cfg.SessionSecret),
-		csrf.Secure(strings.HasPrefix(h.Cfg.BaseURL, "https")),
-		csrf.Path("/"),
-		csrf.SameSite(csrf.SameSiteLaxMode),
-	)
-	r.Use(func(next http.Handler) http.Handler {
-		protected := csrfProtect(next)
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer do_") {
-				next.ServeHTTP(w, r)
-				return
-			}
-			protected.ServeHTTP(w, r)
-		})
-	})
+	r.Use(h.csrfMiddleware())
 
 	r.Handle("/static/*", http.StripPrefix("/static/",
 		http.FileServer(http.FS(staticFS))))
@@ -76,28 +59,34 @@ func (h *Handler) Routes(staticFS fs.FS, authRL *RateLimiter) chi.Router {
 		r.Get("/detect/{jobID}", h.APIDetectGet)
 	})
 
-	// Public routes (rate-limited)
+	// Public routes. Attempts are rate-limited; just looking at a form is not,
+	// or a new user runs out between sign-up and the first login.
+	r.Get("/login", h.LoginForm)
+	r.Get("/setup", h.SetupForm)
+	r.Get("/register", h.RegisterForm)
+	r.Get("/forgot-password", h.ForgotPasswordForm)
 	r.Group(func(r chi.Router) {
 		r.Use(authRL.Middleware)
-		r.Get("/login", h.LoginForm)
 		r.Post("/login", h.LoginSubmit)
-		r.Get("/setup", h.SetupForm)
 		r.Post("/setup", h.SetupSubmit)
-		r.Get("/register", h.RegisterForm)
 		r.Post("/register", h.RegisterSubmit)
-		r.Get("/forgot-password", h.ForgotPasswordForm)
 		r.Post("/forgot-password", h.ForgotPasswordSubmit)
 		r.Get("/reset-password", h.ResetPasswordForm)
 		r.Post("/reset-password", h.ResetPasswordSubmit)
 	})
 
-	// Public download routes (rate-limited). Token guessing and repeated
-	// fetches of the same link must not be free.
+	r.Get("/branding/{accountID}/logo", h.ServeBrandLogo)
+
+	// Public download routes (rate-limited). Token guessing, password
+	// guessing and repeated fetches of the same link must not be free.
 	dlRL := NewRateLimiter(1.0, 20) // 1 req/sec sustained, burst 20
 	r.Group(func(r chi.Router) {
 		r.Use(dlRL.Middleware)
 		r.Get("/d/{token}", h.DownloadPage)
 		r.Get("/d/{token}/file", h.DownloadFile)
+		r.Get("/d/{token}/{assetIdx}/file", h.DownloadAssetFile)
+		r.Get("/d/{token}/zip", h.DownloadZip)
+		r.Post("/d/{token}/verify-password", h.VerifyDownloadPassword)
 		r.Get("/d/{token}/events", h.TokenSSE)
 	})
 
@@ -156,6 +145,9 @@ func (h *Handler) Routes(staticFS fs.FS, authRL *RateLimiter) chi.Router {
 
 		r.Get("/settings", h.SettingsPage)
 		r.Post("/settings/notify", h.NotifyOnDownloadUpdate)
+		r.Post("/settings/branding", h.BrandingUpdate)
+		r.Post("/settings/branding/logo", h.BrandingLogoUpload)
+		r.Post("/settings/branding/logo/delete", h.BrandingLogoDelete)
 		r.Post("/settings/apikeys", h.APIKeyCreate)
 		r.Post("/settings/apikeys/{id}/delete", h.APIKeyDelete)
 		r.Post("/settings/webhooks", h.WebhookCreate)

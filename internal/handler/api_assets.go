@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -74,6 +75,11 @@ func (h *Handler) APIAssetUpload(w http.ResponseWriter, r *http.Request) {
 			renderJSONError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "unsupported file type")
 			return
 		}
+		var unusable *watermark.UnusableFileError
+		if errors.As(err, &unusable) {
+			renderJSONError(w, http.StatusUnprocessableEntity, "UNUSABLE_FILE", unusable.Message)
+			return
+		}
 		slog.Error("api asset upload", "error", err)
 		renderJSONError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to upload asset")
 		return
@@ -138,6 +144,11 @@ func (h *Handler) processUploadReturn(accountID string, header *multipart.FileHe
 	}
 
 	sha256Hex := hex.EncodeToString(hasher.Sum(nil))
+
+	if err := watermark.CheckSource(context.Background(), srcPath, assetType); err != nil {
+		os.RemoveAll(assetDir)
+		return nil, err
+	}
 
 	var duration *float64
 	var width, height *int64

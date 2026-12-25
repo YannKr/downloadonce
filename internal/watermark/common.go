@@ -7,26 +7,17 @@ import (
 	"hash"
 	"io"
 	"os"
-	"strings"
 )
 
-func WatermarkText(tokenID, recipientName string) string {
+// CopyID is the short ID printed in the visible text of a token's files. It is
+// the start of the token hash in the hidden payload.
+func CopyID(tokenID string) string {
 	h := sha256.Sum256([]byte(tokenID))
-	shortHash := hex.EncodeToString(h[:4])
-	return fmt.Sprintf("[%s | %s]", shortHash, recipientName)
+	return hex.EncodeToString(h[:4])
 }
 
-func EscapeFFmpegText(s string) string {
-	r := strings.NewReplacer(
-		`\`, `\\`,
-		`'`, `'\\''`,
-		`:`, `\:`,
-		`[`, `\[`,
-		`]`, `\]`,
-		`;`, `\;`,
-		`%`, `%%`,
-	)
-	return r.Replace(s)
+func WatermarkText(tokenID, recipientName string) string {
+	return fmt.Sprintf("[%s | %s]", CopyID(tokenID), recipientName)
 }
 
 func SHA256File(path string) (string, error) {
@@ -59,6 +50,19 @@ var MimeToExt = map[string]string{
 	"image/png":        ".png",
 	"image/tiff":       ".tiff",
 	"image/webp":       ".webp",
+	"application/pdf":  ".pdf",
+}
+
+// JobTypeForAsset returns the watermark job type for the given asset type.
+func JobTypeForAsset(assetType string) string {
+	switch assetType {
+	case "image":
+		return "watermark_image"
+	case "document":
+		return "watermark_document"
+	default:
+		return "watermark_video"
+	}
 }
 
 var MimeToAssetType = map[string]string{
@@ -69,4 +73,5 @@ var MimeToAssetType = map[string]string{
 	"image/png":        "image",
 	"image/tiff":       "image",
 	"image/webp":       "image",
+	"application/pdf":  "document",
 }

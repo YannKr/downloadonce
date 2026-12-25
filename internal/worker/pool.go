@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -20,6 +22,7 @@ import (
 	"github.com/YannKr/downloadonce/internal/sse"
 	"github.com/YannKr/downloadonce/internal/watermark"
 	"github.com/YannKr/downloadonce/internal/webhook"
+	"github.com/google/uuid"
 )
 
 // backoffDelays defines the delay before each retry attempt.
@@ -41,6 +44,10 @@ func nextRetryDelay(retryCount int) time.Duration {
 func isPermanentFailure(err error) bool {
 	if err == nil {
 		return false
+	}
+	var unusable *watermark.UnusableFileError
+	if errors.As(err, &unusable) {
+		return true
 	}
 	msg := strings.ToLower(err.Error())
 	// FFmpeg permanent errors
@@ -78,12 +85,33 @@ func NewPool(database *sql.DB, cfg *config.Config, mailer *email.Mailer, webhook
 }
 
 func (p *Pool) Start(ctx context.Context) {
+	if n, err := db.RequeueInterruptedJobs(p.database); err != nil {
+		slog.Error("requeue interrupted jobs", "error", err)
+	} else if n > 0 {
+		slog.Warn("requeued jobs interrupted by the last shutdown", "count", n)
+	}
+
+	removePartialFiles(filepath.Join(p.cfg.DataDir, "watermarked"))
+
 	ctx, p.cancel = context.WithCancel(ctx)
 	for i := 0; i < p.cfg.WorkerCount; i++ {
 		p.wg.Add(1)
 		go p.run(ctx, i)
 	}
 	slog.Info("worker pool started", "workers", p.cfg.WorkerCount)
+}
+
+// partialPrefix marks a watermarked file that is still being written.
+const partialPrefix = ".partial-"
+
+// removePartialFiles deletes what interrupted jobs left behind.
+func removePartialFiles(dir string) {
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasPrefix(d.Name(), partialPrefix) {
+			os.Remove(path)
+		}
+		return nil
+	})
 }
 
 func (p *Pool) Stop() {
@@ -97,7 +125,7 @@ func (p *Pool) Stop() {
 func (p *Pool) run(ctx context.Context, id int) {
 	defer p.wg.Done()
 
-	jobTypes := []string{"watermark_video", "watermark_image", "detect"}
+	jobTypes := []string{"watermark_video", "watermark_image", "watermark_document", "detect"}
 
 	for {
 		select {
@@ -125,6 +153,12 @@ func (p *Pool) run(ctx context.Context, id int) {
 			processErr = p.processDetectJob(ctx, job)
 		default:
 			processErr = p.processJob(ctx, job)
+		}
+
+		if processErr != nil && ctx.Err() != nil {
+			// The server is stopping and took ffmpeg down with it. The job stays
+			// RUNNING, and Start requeues it without spending a retry.
+			return
 		}
 
 		if processErr != nil {
@@ -180,9 +214,15 @@ func (p *Pool) processJob(ctx context.Context, job *model.Job) error {
 		return fmt.Errorf("load campaign %s: %w", job.CampaignID, err)
 	}
 
-	asset, err := db.GetAsset(p.database, campaign.AssetID)
+	// Use job.AssetID (multi-asset) with fallback to campaign.AssetID (legacy single-asset)
+	assetID := job.AssetID
+	if assetID == "" {
+		assetID = campaign.AssetID
+	}
+
+	asset, err := db.GetAsset(p.database, assetID)
 	if err != nil || asset == nil {
-		return fmt.Errorf("load asset %s: %w", campaign.AssetID, err)
+		return fmt.Errorf("load asset %s: %w", assetID, err)
 	}
 
 	recipient, err := db.GetRecipient(p.database, token.RecipientID)
@@ -199,11 +239,27 @@ func (p *Pool) processJob(ctx context.Context, job *model.Job) error {
 		ext = ".mp4"
 	}
 
-	outDir := filepath.Join(p.cfg.DataDir, "watermarked", job.CampaignID)
+	// Multi-asset path structure: watermarked/{campaign_id}/{token_id}/{asset_id}.ext
+	// Single-asset fallback: watermarked/{campaign_id}/{token_id}.ext
+	var outDir, outputPath string
+	if job.AssetID != "" {
+		outDir = filepath.Join(p.cfg.DataDir, "watermarked", job.CampaignID, job.TokenID)
+		outputPath = filepath.Join(outDir, job.AssetID+ext)
+	} else {
+		outDir = filepath.Join(p.cfg.DataDir, "watermarked", job.CampaignID)
+		outputPath = filepath.Join(outDir, job.TokenID+ext)
+	}
 	if err := os.MkdirAll(outDir, 0755); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
-	outputPath := filepath.Join(outDir, job.TokenID+ext)
+
+	// Work on a uniquely named file and rename it when it is complete. After a
+	// crash an orphaned ffmpeg may still be writing, and it must not touch the
+	// output of the job that replaces it.
+	finalPath := outputPath
+	outputPath = filepath.Join(outDir, partialPrefix+uuid.New().String()+ext)
+	partialPath := outputPath
+	defer os.Remove(partialPath)
 
 	wmText := watermark.WatermarkText(job.TokenID, recipient.Name)
 
@@ -220,6 +276,13 @@ func (p *Pool) processJob(ctx context.Context, job *model.Job) error {
 	visibleOutput := outputPath
 	if needsInvisible && job.JobType == "watermark_image" {
 		visibleOutput = outputPath + ".visible.png"
+	}
+
+	// The visible overlay can only be switched off for images. It is the only
+	// mark in a delivered video, and the main one in a PDF, so there it stays.
+	imageText := wmText
+	if !campaign.VisibleWM {
+		imageText = ""
 	}
 
 	// wmAlgorithm records which algorithm was used for this token (written to watermark_index).
@@ -241,27 +304,16 @@ func (p *Pool) processJob(ctx context.Context, job *model.Job) error {
 		db.UpdateJobProgress(p.database, job.ID, 30) // visible done
 		p.publishProgress(job, 30)
 
-		// For video: embed invisible watermarks into extracted key frames using
-		// Python (video frame embed is not yet ported to Go).
-		if needsInvisible && p.cfg.ScriptsDir != "" {
-			db.UpdateJobProgress(p.database, job.ID, 60) // invisible started
-			p.publishProgress(job, 60)
-			framesDir := filepath.Join(outDir, job.TokenID+"_frames")
-			if embedErr := watermark.InvisibleVideoEmbed(ctx, outputPath, payloadHex, p.pythonPath(), p.embedScriptPath(), framesDir); embedErr != nil {
-				slog.Warn("invisible video embed failed, continuing with visible only", "error", embedErr)
-			}
-			db.UpdateJobProgress(p.database, job.ID, 90) // invisible done
-			p.publishProgress(job, 90)
-		} else {
-			db.UpdateJobProgress(p.database, job.ID, 90)
-			p.publishProgress(job, 90)
-		}
+		// No hidden mark: nothing yet puts one into the video stream itself.
+		wmAlgorithm = "visible-only"
+		db.UpdateJobProgress(p.database, job.ID, 90)
+		p.publishProgress(job, 90)
 
 	case "watermark_image":
 		err = watermark.ImageWatermark(ctx, watermark.ImageParams{
 			InputPath:  inputPath,
 			OutputPath: visibleOutput,
-			Text:       wmText,
+			Text:       imageText,
 			FontPath:   p.cfg.FontPath,
 		})
 		if err != nil {
@@ -278,28 +330,62 @@ func (p *Pool) processJob(ctx context.Context, job *model.Job) error {
 			p.publishProgress(job, 60)
 			jpegQuality := 92
 
-			// Try Go-native embed first.
-			goErr := watermark.GoInvisibleImageEmbed(ctx, visibleOutput, outputPath, payloadHex, jpegQuality)
+			// The Go embedder writes JPEG and PNG. For WebP and TIFF it writes a
+			// lossless PNG, which is then converted, so the file is what its name
+			// says.
+			embedOutput := outputPath
+			convertAfter := ext != ".jpg" && ext != ".jpeg" && ext != ".png"
+			if convertAfter {
+				embedOutput = outputPath + ".embedded.png"
+			}
+
+			// Use enhanced (multi-channel Y+U) or standard (U-only) based on config.
+			useEnhanced := p.cfg.WMRobustness == "enhanced"
+
+			var goErr error
+			if useEnhanced {
+				goErr = watermark.GoEnhancedImageEmbed(ctx, visibleOutput, embedOutput, payloadHex, jpegQuality)
+			} else {
+				goErr = watermark.GoInvisibleImageEmbed(ctx, visibleOutput, embedOutput, payloadHex, jpegQuality)
+			}
+
+			if goErr == nil && convertAfter {
+				goErr = watermark.ConvertImage(ctx, embedOutput, outputPath)
+				os.Remove(embedOutput)
+			}
+
 			if goErr != nil {
 				slog.Warn("go invisible embed failed, falling back to python", "error", goErr)
 				// Fall back to Python if configured.
-				if p.cfg.ScriptsDir != "" {
-					if pyErr := watermark.InvisibleImageEmbed(ctx, visibleOutput, outputPath, payloadHex, p.pythonPath(), p.embedScriptPath(), jpegQuality); pyErr != nil {
-						slog.Warn("python invisible image embed also failed, using visible-only output", "error", pyErr)
-						os.Rename(visibleOutput, outputPath)
-						wmAlgorithm = "visible-only"
-					} else {
-						os.Remove(visibleOutput)
-						wmAlgorithm = "dwtDctSvd-python"
-					}
-				} else {
-					slog.Warn("go invisible embed failed and python not configured, using visible-only output", "error", goErr)
-					os.Rename(visibleOutput, outputPath)
+				wmAlgorithm = "dwtDctSvd-python"
+				if p.cfg.ScriptsDir == "" {
 					wmAlgorithm = "visible-only"
+				} else if pyErr := watermark.InvisibleImageEmbed(ctx, visibleOutput, outputPath, payloadHex, p.pythonPath(), p.embedScriptPath(), jpegQuality); pyErr != nil {
+					slog.Warn("python invisible image embed also failed", "error", pyErr)
+					wmAlgorithm = "visible-only"
+				}
+				os.Remove(visibleOutput)
+				if wmAlgorithm == "visible-only" {
+					// Too small for the invisible mark, usually. Stamp the overlay even
+					// if it was switched off: a copy with no mark at all is worse.
+					slog.Warn("using visible-only output", "token", job.TokenID)
+					if err := watermark.ImageWatermark(ctx, watermark.ImageParams{
+						InputPath:  inputPath,
+						OutputPath: outputPath,
+						Text:       wmText,
+						FontPath:   p.cfg.FontPath,
+					}); err != nil {
+						os.Remove(outputPath)
+						return err
+					}
 				}
 			} else {
 				os.Remove(visibleOutput)
-				wmAlgorithm = "dwtDctSvd-go"
+				if useEnhanced {
+					wmAlgorithm = "dwtDctSvd-go-enhanced"
+				} else {
+					wmAlgorithm = "dwtDctSvd-go"
+				}
 			}
 
 			db.UpdateJobProgress(p.database, job.ID, 90) // invisible done
@@ -309,9 +395,30 @@ func (p *Pool) processJob(ctx context.Context, job *model.Job) error {
 			p.publishProgress(job, 90)
 		}
 
+	case "watermark_document":
+		err = watermark.PDFWatermark(watermark.PDFParams{
+			InputPath:     inputPath,
+			OutputPath:    outputPath,
+			RecipientName: recipient.Name,
+			ShortID:       watermark.CopyID(job.TokenID),
+			PayloadHex:    payloadHex,
+		})
+		if err != nil {
+			os.Remove(outputPath)
+			return err
+		}
+		wmAlgorithm = "pdf-visible-metadata"
+		db.UpdateJobProgress(p.database, job.ID, 90)
+		p.publishProgress(job, 90)
+
 	default:
 		return fmt.Errorf("unknown job type: %s", job.JobType)
 	}
+
+	if err := os.Rename(outputPath, finalPath); err != nil {
+		return fmt.Errorf("finish output: %w", err)
+	}
+	outputPath = finalPath
 
 	sha, err := watermark.SHA256File(outputPath)
 	if err != nil {
@@ -323,15 +430,55 @@ func (p *Pool) processJob(ctx context.Context, job *model.Job) error {
 		return fmt.Errorf("filesize: %w", err)
 	}
 
-	relPath := filepath.Join("watermarked", job.CampaignID, job.TokenID+ext)
+	// Build relative path for this watermarked file
+	var relPath string
+	if job.AssetID != "" {
+		relPath = filepath.Join("watermarked", job.CampaignID, job.TokenID, job.AssetID+ext)
+	} else {
+		relPath = filepath.Join("watermarked", job.CampaignID, job.TokenID+ext)
+	}
+
+	// For multi-asset campaigns, only activate token when ALL asset jobs for this token are done.
+	// For single-asset (legacy), activate immediately.
+	if job.AssetID != "" {
+		if err := p.tryActivateMultiAssetToken(job, relPath, sha, size, recipient.ID, payloadHex, wmAlgorithm); err != nil {
+			return err
+		}
+	} else {
+		if err := db.ActivateToken(p.database, job.TokenID, relPath, sha, size); err != nil {
+			return fmt.Errorf("activate token: %w", err)
+		}
+		db.InsertWatermarkIndex(p.database, payloadHex, job.TokenID, job.CampaignID, recipient.ID, wmAlgorithm)
+		p.publishTokenReady(job)
+	}
+
+	return nil
+}
+
+// tryActivateMultiAssetToken checks if all asset jobs for a given token are
+// complete. If so, it activates the token with the path to the first asset's
+// watermarked file (the download page will list all assets).
+func (p *Pool) tryActivateMultiAssetToken(job *model.Job, relPath, sha string, size int64, recipientID, payloadHex, wmAlgorithm string) error {
+	// Insert watermark index for this specific asset
+	db.InsertWatermarkIndex(p.database, payloadHex, job.TokenID, job.CampaignID, recipientID, wmAlgorithm)
+
+	// Mark this job done before looking at the others. Two workers can finish the
+	// last two files of a token at the same moment; whichever update lands second
+	// then sees both as completed.
+	if err := db.CompleteJob(p.database, job.ID); err != nil {
+		return fmt.Errorf("complete job: %w", err)
+	}
+	ready, err := db.TokenAssetsReady(p.database, job.TokenID)
+	if err != nil {
+		return fmt.Errorf("check token files: %w", err)
+	}
+	if !ready {
+		return nil
+	}
 	if err := db.ActivateToken(p.database, job.TokenID, relPath, sha, size); err != nil {
 		return fmt.Errorf("activate token: %w", err)
 	}
-
-	db.InsertWatermarkIndex(p.database, payloadHex, job.TokenID, job.CampaignID, recipient.ID, wmAlgorithm)
-
 	p.publishTokenReady(job)
-
 	return nil
 }
 
@@ -361,17 +508,30 @@ func (p *Pool) processDetectJob(ctx context.Context, job *model.Job) error {
 	var payloadHex string
 	var err error
 
-	if isVideo {
-		// Video detection still uses Python (video frame detect not yet ported to Go).
-		var payloads []string
-		payloads, err = watermark.InvisibleVideoDetect(ctx, inputPath, p.pythonPath(), p.detectScriptPath(), watermark.PayloadLength)
-		if err == nil && len(payloads) > 0 {
-			payloadHex = watermark.MajorityVote(payloads)
+	if ext == ".pdf" {
+		payloadHex, err = watermark.ExtractPDFMetadata(inputPath)
+		if err == nil && payloadHex == "" {
+			err = errors.New("no payload in PDF properties")
 		}
+	} else if isVideo {
+		err = errors.New("videos carry no hidden mark")
 	} else {
-		// Try Go-native detection first (handles both Go-embedded and Python-embedded files
-		// once cross-compatibility testing confirms parameter alignment).
-		payloadHex, err = watermark.GoInvisibleImageDetect(ctx, inputPath, watermark.PayloadLength)
+		// The Go decoder reads JPEG and PNG only.
+		if ext != ".jpg" && ext != ".jpeg" && ext != ".png" {
+			converted := inputPath + ".png"
+			if convErr := watermark.ConvertImage(ctx, inputPath, converted); convErr != nil {
+				return p.saveDetectResult(job.ID, detectResult{Message: "This image could not be opened."})
+			}
+			defer os.Remove(converted)
+			inputPath = converted
+		}
+		// Try enhanced multi-channel detection first (handles dwtDctSvd-go-enhanced).
+		payloadHex, err = watermark.GoEnhancedImageDetect(ctx, inputPath, watermark.PayloadLength)
+		if err != nil || payloadHex == "" {
+			slog.Debug("enhanced detect failed or empty, trying standard", "error", err)
+			// Try standard single-channel Go detection.
+			payloadHex, err = watermark.GoInvisibleImageDetect(ctx, inputPath, watermark.PayloadLength)
+		}
 		if err != nil || payloadHex == "" {
 			slog.Debug("go invisible detect failed or empty, falling back to python", "error", err)
 			// Fall back to Python detection for legacy files while Python is available.
@@ -382,11 +542,8 @@ func (p *Pool) processDetectJob(ctx context.Context, job *model.Job) error {
 	}
 
 	if err != nil {
-		result := detectResult{
-			Found:   false,
-			Message: "No watermark detected in file",
-		}
-		return p.saveDetectResult(job.ID, result)
+		slog.Debug("detect: no payload", "job", job.ID, "error", err)
+		return p.saveDetectResult(job.ID, detectResult{Message: noMarkMessage(ext, isVideo)})
 	}
 
 	// Parse the payload
@@ -428,7 +585,7 @@ func (p *Pool) processDetectJob(ctx context.Context, job *model.Job) error {
 	if tokenID == "" {
 		msg := "Watermark payload detected but no matching recipient found in database"
 		if !valid {
-			msg = "Watermark found but payload CRC check failed; fuzzy match also failed"
+			msg = noMarkMessage(ext, isVideo)
 		}
 		result := detectResult{
 			Found:      false,
@@ -456,6 +613,20 @@ func (p *Pool) processDetectJob(ctx context.Context, job *model.Job) error {
 	}
 
 	return p.saveDetectResult(job.ID, result)
+}
+
+// noMarkMessage tells the owner what to do when no hidden mark could be read.
+// Delivered videos never carry one, so for them the visible text is the way.
+func noMarkMessage(ext string, isVideo bool) string {
+	const lookFor = " Look for the faint text in the corners and the centre: the 8 characters in front of the name are the copy's ID, shown next to each recipient on the campaign page."
+	switch {
+	case isVideo:
+		return "Videos do not carry a hidden mark yet, so this check cannot name the recipient." + lookFor
+	case ext == ".pdf":
+		return "This PDF has no hidden ID. It may have been printed, scanned or saved again." + " Look for the faint text across the pages: it holds the recipient's name and the copy's ID, shown next to each recipient on the campaign page."
+	default:
+		return "No hidden mark could be read. Cropping, resizing or a screenshot removes it." + lookFor
+	}
 }
 
 func (p *Pool) saveDetectResult(jobID string, result detectResult) error {
@@ -559,9 +730,13 @@ func (p *Pool) publishJobFailed(job *model.Job, errorMsg string) {
 	if p.sseHub == nil {
 		return
 	}
-	safeMsg := strings.ReplaceAll(errorMsg, `"`, `\"`)
-	data := fmt.Sprintf(`{"token_id":"%s","error":"%s"}`, job.TokenID, safeMsg)
-	evt := sse.Event{Type: "token_failed", Data: data}
+	// ffmpeg's output has line breaks, which end an SSE message unless encoded.
+	data, err := json.Marshal(map[string]string{"token_id": job.TokenID, "error": errorMsg})
+	if err != nil {
+		slog.Error("encode job failure", "error", err)
+		return
+	}
+	evt := sse.Event{Type: "token_failed", Data: string(data)}
 	p.sseHub.Publish("token:"+job.TokenID, evt)
 	p.sseHub.Publish("campaign:"+job.CampaignID, evt)
 }

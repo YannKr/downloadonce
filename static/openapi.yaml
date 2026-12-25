@@ -118,8 +118,8 @@ paths:
                 recipient_ids: {type: array, items: {type: string}}
                 max_downloads: {type: integer, minimum: 1, default: 1}
                 expires_at: {type: string}
-                visible_wm: {type: boolean}
-                invisible_wm: {type: boolean}
+                visible_wm: {type: boolean, default: true}
+                invisible_wm: {type: boolean, default: true}
                 auto_publish: {type: boolean}
       responses:
         "201":
