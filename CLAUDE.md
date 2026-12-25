@@ -132,7 +132,7 @@ When reviewing a handler: for every ID it reads from the request, name the query
 
 Campaign publish triggers one job per recipient/token:
 
-1. **Video** (`watermark_video`): FFmpeg re-encodes to H.265 with two `drawtext` overlays (corner + center, low opacity). The text is passed in a file with expansion off, because it holds a recipient's name. `InvisibleVideoEmbed` marks key frames in a side folder only: the delivered video carries no invisible mark.
+1. **Video** (`watermark_video`): FFmpeg re-encodes to H.265 with two `drawtext` overlays (corner + center, low opacity). The text is passed in a file with expansion off, because it holds a recipient's name. The delivered video carries no invisible mark, and the leak check says so.
 2. **Image** (`watermark_image`): ImageMagick composites a visible text overlay → temp PNG → invisible DWT-DCT-SVD → final JPEG. The Go-native embedder runs first; Python `embed_watermark.py` is only the fallback when it errors and `ScriptsDir` is configured, and a failure of both degrades to the visible-only output rather than failing the job.
 3. **PDF** (`watermark_document`): `pdfcpu` adds a diagonal overlay and a footer, and stores the payload in the document properties, where the leak check reads it. `watermark.SetupPDF` installs `FONT_PATH` into `$DATA_DIR/pdfcpu` at startup, since pdfcpu does not see system fonts.
 
