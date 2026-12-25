@@ -135,23 +135,22 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 			IsAdmin: auth.IsAdmin(r.Context()), UserName: auth.NameFromContext(r.Context()),
 			Error: "At least one asset, a name, and at least one recipient or group are required.",
 			Data: campaignNewData{
-				Assets:             assets,
-				Recipients:         recipients,
-				Groups:             groups,
-				Name:               name,
-				SelectedAssetIDs:   assetIDs,
-				MaxDownloads:       r.FormValue("max_downloads"),
-				ExpiresAt:          r.FormValue("expires_at"),
-				SelectedIDs:        selected,
-				SelectedGroups:     selectedGroups,
-				VisibleWM:          r.FormValue("visible_wm") == "on",
-				InvisibleWM:        r.FormValue("invisible_wm") == "on",
-				DownloadPassword:   r.FormValue("download_password"),
-				IPAllowlist:        r.FormValue("ip_allowlist"),
-				AccessStart:        r.FormValue("access_start"),
-				AccessEnd:          r.FormValue("access_end"),
-				RequireEmailVerify: r.FormValue("require_email_verify") == "on",
-				CampaignMessage:    r.FormValue("campaign_message"),
+				Assets:           assets,
+				Recipients:       recipients,
+				Groups:           groups,
+				Name:             name,
+				SelectedAssetIDs: assetIDs,
+				MaxDownloads:     r.FormValue("max_downloads"),
+				ExpiresAt:        r.FormValue("expires_at"),
+				SelectedIDs:      selected,
+				SelectedGroups:   selectedGroups,
+				VisibleWM:        r.FormValue("visible_wm") == "on",
+				InvisibleWM:      r.FormValue("invisible_wm") == "on",
+				DownloadPassword: r.FormValue("download_password"),
+				IPAllowlist:      r.FormValue("ip_allowlist"),
+				AccessStart:      r.FormValue("access_start"),
+				AccessEnd:        r.FormValue("access_end"),
+				CampaignMessage:  r.FormValue("campaign_message"),
 			},
 		})
 		return
@@ -176,14 +175,13 @@ func (h *Handler) CampaignCreate(w http.ResponseWriter, r *http.Request) {
 
 	// Use first asset as the legacy asset_id on campaigns table
 	campaign := &model.Campaign{
-		ID:                 uuid.New().String(),
-		AccountID:          accountID,
-		AssetID:            validAssets[0].ID,
-		Name:               name,
-		VisibleWM:          r.FormValue("visible_wm") == "on",
-		InvisibleWM:        r.FormValue("invisible_wm") == "on",
-		RequireEmailVerify: r.FormValue("require_email_verify") == "on",
-		State:              "DRAFT",
+		ID:          uuid.New().String(),
+		AccountID:   accountID,
+		AssetID:     validAssets[0].ID,
+		Name:        name,
+		VisibleWM:   r.FormValue("visible_wm") == "on",
+		InvisibleWM: r.FormValue("invisible_wm") == "on",
+		State:       "DRAFT",
 	}
 
 	// Default to a single download per recipient. Leaving this unset used to
@@ -283,7 +281,7 @@ func (h *Handler) CampaignDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get campaign summary for display (use showAll for admin, filtered for member)
-	campaigns, _ := db.ListCampaigns(h.DB, accountID, isAdmin, false)
+	campaigns, _ := db.ListCampaigns(h.DB, accountID, isAdmin, campaign.State == "ARCHIVED")
 	var cs *model.CampaignSummary
 	for i := range campaigns {
 		if campaigns[i].ID == id {
@@ -295,6 +293,8 @@ func (h *Handler) CampaignDetail(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// The summary query leaves out the access controls the page shows.
+	cs.Campaign = *campaign
 
 	// Load campaign assets (multi-asset)
 	campaignAssets, _ := db.ListCampaignAssets(h.DB, id)
@@ -324,7 +324,9 @@ func (h *Handler) CampaignDetail(w http.ResponseWriter, r *http.Request) {
 	{
 		jobs, _ := db.ListJobsByCampaign(h.DB, id)
 		for _, j := range jobs {
-			if j.State == "PENDING" || j.State == "RUNNING" || j.State == "FAILED" {
+			// One row stands for all of a recipient's files, so a failed one wins:
+			// it is what holds the link back.
+			if j.State == "FAILED" || ((j.State == "PENDING" || j.State == "RUNNING") && jobMap[j.TokenID].State != "FAILED") {
 				jobMap[j.TokenID] = j
 			}
 		}
@@ -582,7 +584,7 @@ func (h *Handler) CampaignExportLinks(w http.ResponseWriter, r *http.Request) {
 	case "csv":
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition",
-			fmt.Sprintf(`attachment; filename="%s-links.csv"`, safeName))
+			attachment(safeName+"-links.csv"))
 		wr := csv.NewWriter(w)
 		wr.Write([]string{"name", "email", "org", "download_url", "token_state", "download_count"})
 		for _, t := range tokens {
@@ -596,7 +598,7 @@ func (h *Handler) CampaignExportLinks(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Content-Disposition",
-			fmt.Sprintf(`attachment; filename="%s-links.txt"`, safeName))
+			attachment(safeName+"-links.txt"))
 		for _, t := range tokens {
 			fmt.Fprintf(w, "%s <%s> → %s\n",
 				t.RecipientName, t.RecipientEmail, h.Cfg.BaseURL+"/d/"+t.ID)
@@ -695,21 +697,15 @@ func (h *Handler) TokenRetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	job, err := db.GetJobByTokenInCampaign(h.DB, tokenID, campaignID)
-	if err != nil || job == nil {
-		setFlash(w, "Job not found.")
-		http.Redirect(w, r, "/campaigns/"+campaignID, http.StatusSeeOther)
-		return
-	}
-	if job.State != "FAILED" {
-		setFlash(w, "Token is not in a failed state.")
-		http.Redirect(w, r, "/campaigns/"+campaignID, http.StatusSeeOther)
-		return
-	}
-
-	if err := db.ResetJobForManualRetry(h.DB, job.ID); err != nil {
+	n, err := db.RetryFailedJobs(h.DB, tokenID, campaignID)
+	if err != nil {
 		slog.Error("manual retry", "error", err)
 		setFlash(w, "Retry failed.")
+		http.Redirect(w, r, "/campaigns/"+campaignID, http.StatusSeeOther)
+		return
+	}
+	if n == 0 {
+		setFlash(w, "Nothing to retry for this recipient.")
 		http.Redirect(w, r, "/campaigns/"+campaignID, http.StatusSeeOther)
 		return
 	}

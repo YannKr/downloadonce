@@ -14,6 +14,14 @@ import (
 	"github.com/google/uuid"
 )
 
+// detectExtensions are the file types the leak check accepts: everything a
+// campaign can deliver, plus the containers a leaked video tends to turn up in.
+var detectExtensions = map[string]bool{
+	".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".tif": true, ".tiff": true,
+	".mp4": true, ".mkv": true, ".avi": true, ".mov": true, ".webm": true,
+	".pdf": true,
+}
+
 func (h *Handler) DetectForm(w http.ResponseWriter, r *http.Request) {
 	h.renderAuth(w, r, "detect.html", "Detect Watermark", nil)
 }
@@ -44,15 +52,11 @@ func (h *Handler) DetectSubmit(w http.ResponseWriter, r *http.Request) {
 
 	// Validate file extension
 	ext := strings.ToLower(filepath.Ext(header.Filename))
-	allowed := map[string]bool{
-		".jpg": true, ".jpeg": true, ".png": true, ".webp": true,
-		".mp4": true, ".mkv": true, ".avi": true, ".mov": true, ".webm": true,
-	}
-	if !allowed[ext] {
+	if !detectExtensions[ext] {
 		h.render(w, r, "detect.html", PageData{
 			Title: "Detect Watermark", Authenticated: true,
 			IsAdmin: auth.IsAdmin(r.Context()), UserName: auth.NameFromContext(r.Context()),
-			Error: "Unsupported file type. Please upload an image (JPEG/PNG/WebP) or video (MP4/MKV/AVI/MOV/WebM).",
+			Error: "Unsupported file type. Please upload an image (JPEG/PNG/WebP/TIFF), a PDF or a video (MP4/MKV/AVI/MOV/WebM).",
 		})
 		return
 	}

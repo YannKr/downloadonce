@@ -83,14 +83,11 @@ func ExtractVideoThumbnail(ctx context.Context, inputPath, outputPath string, se
 }
 
 func ExtractImageThumbnail(ctx context.Context, inputPath, outputPath string) error {
-	cmd := exec.CommandContext(ctx, "magick",
+	return runMagick(ctx, "thumbnail",
 		inputPath,
+		"-auto-orient",
 		"-thumbnail", "400x",
 		"-quality", "80",
 		outputPath,
 	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("imagemagick thumbnail: %w\n%s", err, string(out))
-	}
-	return nil
 }

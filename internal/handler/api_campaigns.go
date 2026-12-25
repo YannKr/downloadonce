@@ -128,8 +128,8 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 		RecipientIDs       []string `json:"recipient_ids"`
 		MaxDownloads       *int     `json:"max_downloads"`
 		ExpiresAt          string   `json:"expires_at"`
-		VisibleWM          bool     `json:"visible_wm"`
-		InvisibleWM        bool     `json:"invisible_wm"`
+		VisibleWM          *bool    `json:"visible_wm"`
+		InvisibleWM        *bool    `json:"invisible_wm"`
 		AutoPublish        bool     `json:"auto_publish"`
 		DownloadPassword   string   `json:"download_password"`
 		IPAllowlist        []string `json:"ip_allowlist"`
@@ -144,6 +144,11 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Name == "" {
 		renderJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "name is required")
+		return
+	}
+	if body.RequireEmailVerify {
+		// Accepting this would leave the caller believing the link is protected.
+		renderJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "require_email_verify is not supported yet; use download_password")
 		return
 	}
 
@@ -184,13 +189,15 @@ func (h *Handler) APICampaignCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	campaign := &model.Campaign{
-		ID:                 uuid.New().String(),
-		AccountID:          accountID,
-		AssetID:            validAssets[0].ID,
-		Name:               body.Name,
-		MaxDownloads:       &maxDownloads,
-		VisibleWM:          body.VisibleWM,
-		InvisibleWM:        body.InvisibleWM,
+		ID:           uuid.New().String(),
+		AccountID:    accountID,
+		AssetID:      validAssets[0].ID,
+		Name:         body.Name,
+		MaxDownloads: &maxDownloads,
+		// On unless switched off, as in the web form: without a mark, every
+		// recipient would get the same untraceable file.
+		VisibleWM:          body.VisibleWM == nil || *body.VisibleWM,
+		InvisibleWM:        body.InvisibleWM == nil || *body.InvisibleWM,
 		RequireEmailVerify: body.RequireEmailVerify,
 		CampaignMessage:    body.CampaignMessage,
 		State:              "DRAFT",

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/YannKr/downloadonce/internal/diskstat"
 	"github.com/YannKr/downloadonce/internal/email"
 	"github.com/YannKr/downloadonce/internal/sse"
+	"github.com/YannKr/downloadonce/internal/watermark"
 	"github.com/YannKr/downloadonce/internal/webhook"
 	"github.com/gorilla/csrf"
 )
@@ -127,6 +130,7 @@ func New(database *sql.DB, cfg *config.Config, templateFS fs.FS, mailer *email.M
 		"inc": func(i int) int {
 			return i + 1
 		},
+		"copyID": watermark.CopyID,
 		"stateBadge": func(state string) template.HTML {
 			class := "badge"
 			switch state {
@@ -226,11 +230,16 @@ func (h *Handler) render(w http.ResponseWriter, r *http.Request, name string, da
 			}
 		}
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := t.ExecuteTemplate(w, "layout.html", data); err != nil {
+	// Into a buffer first, so a template error gives an error page rather than
+	// half a page with status 200.
+	var page bytes.Buffer
+	if err := t.ExecuteTemplate(&page, "layout.html", data); err != nil {
 		slog.Error("render template", "name", name, "error", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
+		return
 	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	page.WriteTo(w)
 }
 
 func (h *Handler) renderAuth(w http.ResponseWriter, r *http.Request, name, title string, data interface{}) {
@@ -280,7 +289,7 @@ func paginate(r *http.Request) (page, perPage int) {
 func setFlash(w http.ResponseWriter, message string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "downloadonce_flash",
-		Value:    message,
+		Value:    url.QueryEscape(message), // cookies cannot hold quotes or non-ASCII text
 		Path:     "/",
 		MaxAge:   10,
 		HttpOnly: true,
@@ -300,5 +309,9 @@ func getFlash(w http.ResponseWriter, r *http.Request) string {
 		MaxAge:   -1,
 		HttpOnly: true,
 	})
-	return c.Value
+	message, err := url.QueryUnescape(c.Value)
+	if err != nil {
+		return ""
+	}
+	return message
 }

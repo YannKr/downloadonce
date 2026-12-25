@@ -80,18 +80,21 @@ type Campaign struct {
 	CampaignMessage      string // custom message shown to recipients
 }
 
+// The Has methods take a value, not a pointer: templates call them on the
+// Campaign inside a CampaignSummary, which html/template cannot address.
+
 // HasPasswordProtection returns true if this campaign requires a password to download.
-func (c *Campaign) HasPasswordProtection() bool {
+func (c Campaign) HasPasswordProtection() bool {
 	return c.DownloadPasswordHash != ""
 }
 
 // HasIPAllowlist returns true if this campaign restricts downloads by IP.
-func (c *Campaign) HasIPAllowlist() bool {
+func (c Campaign) HasIPAllowlist() bool {
 	return c.IPAllowlist != "" && c.IPAllowlist != "[]"
 }
 
 // HasAccessWindow returns true if this campaign has a time-window restriction.
-func (c *Campaign) HasAccessWindow() bool {
+func (c Campaign) HasAccessWindow() bool {
 	return c.AccessStart != nil || c.AccessEnd != nil
 }
 

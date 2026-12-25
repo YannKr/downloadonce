@@ -44,7 +44,7 @@ func CountDownloadsByDateRange(database *sql.DB, accountID, start, end string) (
 		SELECT date(de.downloaded_at) AS d, COUNT(*)
 		FROM download_events de
 		JOIN campaigns c ON de.campaign_id = c.id
-		WHERE c.account_id = ?
+		WHERE c.account_id = ? AND de.event_type = 'download'
 		  AND date(de.downloaded_at) BETWEEN ? AND ?
 		GROUP BY d
 		ORDER BY d`, accountID, start, end)
@@ -71,7 +71,7 @@ func CampaignAnalyticsByDateRange(database *sql.DB, accountID, start, end string
 		SELECT c.id, c.name, COUNT(de.id), COUNT(DISTINCT de.recipient_id), MAX(de.downloaded_at)
 		FROM campaigns c
 		JOIN download_events de ON de.campaign_id = c.id
-		WHERE c.account_id = ?
+		WHERE c.account_id = ? AND de.event_type = 'download'
 		  AND date(de.downloaded_at) BETWEEN ? AND ?
 		GROUP BY c.id
 		ORDER BY COUNT(de.id) DESC`, accountID, start, end)
@@ -112,7 +112,7 @@ func AssetAnalyticsByCampaign(database *sql.DB, campaignID string) ([]AssetAnaly
 		       COUNT(de.id), MAX(de.downloaded_at)
 		FROM download_events de
 		LEFT JOIN assets a ON a.id = de.asset_id
-		WHERE de.campaign_id = ? AND de.asset_id != ''
+		WHERE de.campaign_id = ? AND de.asset_id != '' AND de.event_type = 'download'
 		GROUP BY de.asset_id
 		ORDER BY COUNT(de.id) DESC`, campaignID)
 	if err != nil {
@@ -146,7 +146,7 @@ func ExportDownloadEvents(database *sql.DB, accountID, start, end string) ([]Dow
 		JOIN campaigns c ON de.campaign_id = c.id
 		JOIN recipients r ON de.recipient_id = r.id
 		LEFT JOIN assets a ON a.id = de.asset_id
-		WHERE c.account_id = ?
+		WHERE c.account_id = ? AND de.event_type = 'download'
 		  AND date(de.downloaded_at) BETWEEN ? AND ?
 		ORDER BY de.downloaded_at DESC`, accountID, start, end)
 	if err != nil {
@@ -174,11 +174,11 @@ func GetDashboardStats(database *sql.DB, accountID string) (DashboardStats, erro
 	err := database.QueryRow(`
 		SELECT
 		  (SELECT COUNT(*) FROM download_events de JOIN campaigns c ON de.campaign_id = c.id
-		   WHERE c.account_id = ? AND date(de.downloaded_at) >= date('now', '-7 days')),
+		   WHERE c.account_id = ? AND de.event_type = 'download' AND date(de.downloaded_at) >= date('now', '-7 days')),
 		  (SELECT COUNT(*) FROM download_events de JOIN campaigns c ON de.campaign_id = c.id
-		   WHERE c.account_id = ? AND date(de.downloaded_at) >= date('now', '-30 days')),
+		   WHERE c.account_id = ? AND de.event_type = 'download' AND date(de.downloaded_at) >= date('now', '-30 days')),
 		  (SELECT COUNT(*) FROM download_events de JOIN campaigns c ON de.campaign_id = c.id
-		   WHERE c.account_id = ?)`,
+		   WHERE c.account_id = ? AND de.event_type = 'download')`,
 		accountID, accountID, accountID,
 	).Scan(&stats.DownloadsThisWeek, &stats.DownloadsThisMonth, &stats.DownloadsAllTime)
 	if err != nil {

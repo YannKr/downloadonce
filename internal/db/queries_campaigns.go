@@ -108,7 +108,7 @@ func ListCampaigns(database *sql.DB, accountID string, showAll bool, showArchive
 		  (SELECT COUNT(*) FROM campaign_assets WHERE campaign_id = c.id) AS asset_count,
 		  (SELECT COUNT(*) FROM download_tokens WHERE campaign_id = c.id) AS recipient_count,
 		  (SELECT COUNT(DISTINCT de.token_id) FROM download_events de
-		    JOIN download_tokens dt ON dt.id = de.token_id WHERE dt.campaign_id = c.id) AS downloaded_count,
+		    JOIN download_tokens dt ON dt.id = de.token_id WHERE dt.campaign_id = c.id AND de.event_type = 'download') AS downloaded_count,
 		  (SELECT COUNT(*) FROM jobs WHERE campaign_id = c.id) AS jobs_total,
 		  (SELECT COUNT(*) FROM jobs WHERE campaign_id = c.id AND state = 'COMPLETED') AS jobs_completed,
 		  (SELECT COUNT(*) FROM jobs WHERE campaign_id = c.id AND state = 'FAILED') AS jobs_failed,

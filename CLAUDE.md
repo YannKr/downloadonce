@@ -25,7 +25,9 @@ scp downloadonce setup.sh root@<host>:~
 ssh root@<host> 'BASE_URL=https://dl.example.com ./setup.sh'
 ```
 
-Seven packages carry tests — `config`, `db`, `handler`, `safehttp`, `sse`, `watermark/dct` and `watermark/dwt` — covering secret validation, scoped queries, handler authorization, outbound-URL rejection and the SSE hub. Run them with `go test ./... -count=1`. CI gates on the same suite plus `gofmt -l .` reporting nothing, `go vet ./...` and `govulncheck ./...`, so run those before pushing.
+Eight packages carry tests — `config`, `db`, `handler`, `safehttp`, `sse`, `watermark`, `watermark/dct` and `watermark/dwt` — covering secret validation, scoped queries, handler authorization, outbound-URL rejection and the SSE hub. Run them with `go test ./... -count=1`. CI gates on the same suite plus `gofmt -l .` reporting nothing, `go vet ./...` and `govulncheck ./...`, so run those before pushing.
+
+`node e2e/run.mjs` tests the whole app in a real browser on a fresh install, over http, over https, and behind a proxy that drops the `Host` header. It takes about two minutes, runs on Linux and needs Playwright, ffmpeg, ImageMagick, DejaVu Sans and poppler-utils. CI runs it on every change, and `release.yml` publishes nothing until it passes. Run it after touching a form, a template, middleware or the download path. A change to a page or flow needs a matching step in `e2e/flows.mjs`.
 
 ## Environment Variables
 
@@ -80,6 +82,10 @@ No Redis, no external job queue. The `jobs` table in SQLite is the queue.
 - `migrations/*` → `MigrationFS`
 - `scripts/*` → `ScriptFS` (Python watermark scripts extracted to a temp dir at startup)
 
+### Jobs and Restarts
+
+`worker.Pool.Start` requeues jobs left `RUNNING` by the previous process, before any worker starts. Nothing else may requeue a running job: a long film takes hours, and a second worker would write the same output file. A token becomes `ACTIVE` when each of its files has one completed job (`db.TokenAssetsReady`), whatever older failed jobs exist.
+
 ### Database Migrations
 
 SQL files in `migrations/` are applied in filename order by `db.Migrate()` at startup. Add new migrations as `NNN_description.sql` — they run automatically on next start. Never modify existing migration files.
@@ -93,6 +99,8 @@ A migration file must not contain `BEGIN`, `COMMIT` or `PRAGMA`: `Migrate` wraps
 Two authentication paths:
 1. **Session cookie** (browser): login creates a session row; `RequireAuth` middleware loads it via cookie
 2. **Bearer API key** (API clients): prefix `do_` followed by random hex; stored as bcrypt hash; CSRF middleware is bypassed for Bearer requests
+
+Browser forms are protected in `internal/handler/csrf.go`, which checks a token and the `Origin` header against `BASE_URL`. Keep `Referrer-Policy` at `same-origin`: `no-referrer` makes browsers send `Origin: null`, which refuses every form on the site. Go tests cannot catch that kind of fault because they set the headers themselves; `e2e/` runs the app in a real browser and has to pass before a release.
 
 Two roles: `admin` and `member`. Admin routes are under `/admin/*` and guarded by `RequireAdmin` middleware. The first account registered on a fresh install becomes admin.
 
@@ -124,8 +132,9 @@ When reviewing a handler: for every ID it reads from the request, name the query
 
 Campaign publish triggers one job per recipient/token:
 
-1. **Video** (`watermark_video`): FFmpeg re-encodes to H.265 with two `drawtext` overlays (corner + center, low opacity). Optionally followed by invisible DWT-DCT embedding via `embed_watermark.py` on extracted key frames.
+1. **Video** (`watermark_video`): FFmpeg re-encodes to H.265 with two `drawtext` overlays (corner + center, low opacity). The text is passed in a file with expansion off, because it holds a recipient's name. `InvisibleVideoEmbed` marks key frames in a side folder only: the delivered video carries no invisible mark.
 2. **Image** (`watermark_image`): ImageMagick composites a visible text overlay → temp PNG → invisible DWT-DCT-SVD → final JPEG. The Go-native embedder runs first; Python `embed_watermark.py` is only the fallback when it errors and `ScriptsDir` is configured, and a failure of both degrades to the visible-only output rather than failing the job.
+3. **PDF** (`watermark_document`): `pdfcpu` adds a diagonal overlay and a footer, and stores the payload in the document properties, where the leak check reads it. `watermark.SetupPDF` installs `FONT_PATH` into `$DATA_DIR/pdfcpu` at startup, since pdfcpu does not see system fonts.
 
 The watermark payload (16 bytes) encodes: version (2 bytes) + truncated SHA-256 of token ID (8 bytes) + truncated SHA-256 of campaign ID (4 bytes) + CRC-16 (2 bytes). See `internal/watermark/payload.go`.
 

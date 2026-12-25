@@ -68,11 +68,12 @@
           <td>{{$asset.OriginalName}}</td>
           <td>{{$asset.AssetType}}</td>
           <td>{{formatBytes $asset.FileSize}}</td>
-          <td><a href="/d/{{$.Data.Token.ID}}/{{$idx}}/file" class="btn btn-sm btn-primary">Download</a></td>
+          <td>{{if not $.Data.ZipOnly}}<a href="/d/{{$.Data.Token.ID}}/{{$idx}}/file" class="btn btn-sm btn-primary">Download</a>{{end}}</td>
         </tr>
         {{end}}
       </tbody>
     </table>
+    {{if .Data.ZipOnly}}<p>This link does not have enough downloads left to fetch each file by itself, so they come together in one ZIP file.</p>{{end}}
     <a href="/d/{{.Data.Token.ID}}/zip" class="btn btn-primary btn-lg">Download All as ZIP</a>
     {{else}}
     <a href="/d/{{.Data.Token.ID}}/file" class="btn btn-primary btn-lg">Download File</a>

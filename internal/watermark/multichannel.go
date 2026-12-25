@@ -18,8 +18,6 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
-	"image"
-	"image/draw"
 )
 
 const (
@@ -60,26 +58,12 @@ func GoEnhancedImageEmbed(ctx context.Context, inputPath, outputPath, payloadHex
 		return fmt.Errorf("enhanced embed: image too small, only %d blocks for %d bits", numBlocks, wmLen)
 	}
 
-	yPlane, uPlane, vPlane := extractYUVPlanes(img, h, w)
-
-	// Embed in Y channel with lower scale
-	modifiedY, err := embedChannelDwtDctSvd(yPlane, bits, wmLen, wmScaleY)
-	if err != nil {
-		return fmt.Errorf("enhanced embed Y: %w", err)
+	// The Y channel gets the lower scale, U the standard one.
+	if err := embedBands(img, h, w, bits, wmScaleY, wmScaleU); err != nil {
+		return fmt.Errorf("enhanced embed: %w", err)
 	}
 
-	// Embed in U channel with standard scale
-	modifiedU, err := embedChannelDwtDctSvd(uPlane, bits, wmLen, wmScaleU)
-	if err != nil {
-		return fmt.Errorf("enhanced embed U: %w", err)
-	}
-
-	// Reconstruct with both modified channels
-	out := image.NewNRGBA(bounds)
-	draw.Draw(out, bounds, img, bounds.Min, draw.Src)
-	putYUVPlanes(out, modifiedY, modifiedU, vPlane, h, w)
-
-	return saveImage(out, outputPath, jpegQuality)
+	return saveImage(img, outputPath, jpegQuality)
 }
 
 // GoEnhancedImageDetect extracts a watermark using multi-channel majority vote.
@@ -101,72 +85,20 @@ func GoEnhancedImageDetect(ctx context.Context, inputPath string, payloadLengthB
 		return "", fmt.Errorf("enhanced detect: image too small")
 	}
 
-	yPlane, uPlane, _ := extractYUVPlanes(img, h, w)
+	yBits, uBits := detectBands(img, h, w, wmLen, wmScaleY, wmScaleU)
+	voted := majorityVoteBits(yBits, uBits)
 
-	// Extract from Y channel
-	yBits, yErr := detectChannelDwtDctSvd(yPlane, wmLen, wmScaleY)
-	// Extract from U channel
-	uBits, uErr := detectChannelDwtDctSvd(uPlane, wmLen, wmScaleU)
-
-	// Try majority-vote combination first
-	if yErr == nil && uErr == nil {
-		votedBits := majorityVoteBits(yBits, uBits)
-		payload := bitsToBytes(votedBits)
-		payloadHex := hex.EncodeToString(payload)
-
-		// Verify CRC
-		payloadBytes, decErr := hex.DecodeString(payloadHex)
-		if decErr == nil {
-			_, _, valid := ParsePayload(payloadBytes)
-			if valid {
-				return payloadHex, nil
-			}
-		}
-	}
-
-	// Fallback: try U channel alone (stronger embedding)
-	if uErr == nil {
-		payload := bitsToBytes(uBits)
-		payloadHex := hex.EncodeToString(payload)
-		payloadBytes, decErr := hex.DecodeString(payloadHex)
-		if decErr == nil {
-			_, _, valid := ParsePayload(payloadBytes)
-			if valid {
-				return payloadHex, nil
-			}
-		}
-	}
-
-	// Fallback: try Y channel alone
-	if yErr == nil {
-		payload := bitsToBytes(yBits)
-		payloadHex := hex.EncodeToString(payload)
-		payloadBytes, decErr := hex.DecodeString(payloadHex)
-		if decErr == nil {
-			_, _, valid := ParsePayload(payloadBytes)
-			if valid {
-				return payloadHex, nil
-			}
+	// Majority vote first, then U alone (stronger embedding), then Y alone.
+	for _, bits := range [][]int{voted, uBits, yBits} {
+		payload := bitsToBytes(bits)
+		if _, _, valid := ParsePayload(payload); valid {
+			return hex.EncodeToString(payload), nil
 		}
 	}
 
 	// No valid CRC found — return the majority-voted result anyway
 	// (caller can try fuzzy matching)
-	if yErr == nil && uErr == nil {
-		votedBits := majorityVoteBits(yBits, uBits)
-		payload := bitsToBytes(votedBits)
-		return hex.EncodeToString(payload), nil
-	}
-	if uErr == nil {
-		payload := bitsToBytes(uBits)
-		return hex.EncodeToString(payload), nil
-	}
-	if yErr == nil {
-		payload := bitsToBytes(yBits)
-		return hex.EncodeToString(payload), nil
-	}
-
-	return "", fmt.Errorf("enhanced detect: both channels failed: Y=%v, U=%v", yErr, uErr)
+	return hex.EncodeToString(bitsToBytes(voted)), nil
 }
 
 // majorityVoteBits combines two bit extractions using majority vote.

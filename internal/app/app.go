@@ -18,6 +18,7 @@ import (
 	"github.com/YannKr/downloadonce/internal/email"
 	"github.com/YannKr/downloadonce/internal/handler"
 	"github.com/YannKr/downloadonce/internal/sse"
+	"github.com/YannKr/downloadonce/internal/watermark"
 	"github.com/YannKr/downloadonce/internal/webhook"
 	"github.com/YannKr/downloadonce/internal/worker"
 )
@@ -40,6 +41,10 @@ func Run(ctx context.Context, cfg *config.Config) error {
 	defer os.RemoveAll(scriptsDir)
 	cfg.ScriptsDir = scriptsDir
 	slog.Info("scripts extracted", "dir", scriptsDir)
+
+	if err := watermark.SetupPDF(cfg.DataDir, cfg.FontPath); err != nil {
+		slog.Warn("PDF overlay falls back to Helvetica; names outside Western European letters will not show", "error", err)
+	}
 
 	database, err := db.Open(cfg.DataDir)
 	if err != nil {

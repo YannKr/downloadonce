@@ -83,7 +83,7 @@
       {{if .Data.Campaign.Campaign.HasPasswordProtection}}<span class="badge badge-info">Password</span> {{end}}
       {{if .Data.Campaign.Campaign.HasIPAllowlist}}<span class="badge badge-info">IP Restriction</span> {{end}}
       {{if .Data.Campaign.Campaign.HasAccessWindow}}<span class="badge badge-info">Time Window</span> {{end}}
-      {{if .Data.Campaign.Campaign.RequireEmailVerify}}<span class="badge badge-info">Email OTP</span> {{end}}
+      {{if .Data.Campaign.Campaign.RequireEmailVerify}}<span class="badge badge-yellow" title="Email codes are not implemented. Use a password instead.">Email code: not active</span> {{end}}
     </span>
   </div>
 </div>
@@ -167,6 +167,7 @@ async function copyLinksToClipboard() {
     <tr>
       <th>Recipient</th>
       <th>Email</th>
+      <th title="Printed faintly on this recipient's copy">Copy ID</th>
       <th>State</th>
       <th>Progress</th>
       <th>Downloads</th>
@@ -180,6 +181,7 @@ async function copyLinksToClipboard() {
     <tr id="token-{{.ID}}" data-token-id="{{.ID}}">
       <td>{{.RecipientName}}</td>
       <td>{{.RecipientEmail}}</td>
+      <td><code>{{copyID .ID}}</code></td>
       <td id="state-{{.ID}}">{{stateBadge .State}}</td>
       <td id="progress-cell-{{.ID}}">
         {{if eq .State "ACTIVE"}}
@@ -220,7 +222,7 @@ async function copyLinksToClipboard() {
         {{end}}
       </td>
       <td>
-        {{if eq .State "ACTIVE"}}
+        {{if or (eq .State "ACTIVE") (and (eq .State "PENDING") (ne $.Data.Campaign.State "DRAFT"))}}
         <form method="POST" action="/campaigns/{{$.Data.Campaign.ID}}/tokens/{{.ID}}/revoke"
               onsubmit="return confirm('Revoke this token?')">
           {{$.CSRFField}}
@@ -284,6 +286,9 @@ async function copyLinksToClipboard() {
 <a href="/campaigns" class="btn btn-secondary">Back to Campaigns</a>
 
 <script>
-  connectCampaignSSE("{{.Data.Campaign.ID}}");
+  // sse.js is deferred, so it only runs after this inline script.
+  document.addEventListener("DOMContentLoaded", function() {
+    connectCampaignSSE("{{.Data.Campaign.ID}}");
+  });
 </script>
 {{end}}

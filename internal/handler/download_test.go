@@ -174,3 +174,67 @@ func TestDownloadFileSurvivesADeletedCampaign(t *testing.T) {
 		t.Fatalf("download_count = %d, want 0", count)
 	}
 }
+
+func getDownloadRange(h *Handler, tokenID, rng, ip, ua string) *httptest.ResponseRecorder {
+	r := downloadRequest("/d/"+tokenID+"/file", map[string]string{"token": tokenID})
+	r.RemoteAddr = ip + ":5555"
+	r.Header.Set("User-Agent", ua)
+	if rng != "" {
+		r.Header.Set("Range", rng)
+	}
+	rec := httptest.NewRecorder()
+	h.DownloadFile(rec, r)
+	return rec
+}
+
+func TestSingleUseLinkCanBeResumedByItsClient(t *testing.T) {
+	h := newTestHandler(t)
+	tokenID := seedActiveToken(t, h, "watermarked/clip.mp4", true)
+
+	// Nobody has started, so asking for the end of the file is a first download.
+	if rec := getDownloadRange(h, tokenID, "", "203.0.113.9", "browser"); rec.Code != http.StatusOK {
+		t.Fatalf("first download = %d, want 200", rec.Code)
+	}
+	rec := getDownloadRange(h, tokenID, "bytes=2-", "203.0.113.9", "browser")
+	if rec.Code != http.StatusPartialContent || rec.Body.String() != "llo" {
+		t.Fatalf("resume = %d %q, want 206 \"llo\"", rec.Code, rec.Body)
+	}
+
+	for name, c := range map[string][3]string{
+		"from the start":  {"bytes=0-", "203.0.113.9", "browser"},
+		"whole file":      {"", "203.0.113.9", "browser"},
+		"another address": {"bytes=2-", "198.51.100.7", "browser"},
+		"another client":  {"bytes=2-", "203.0.113.9", "other"},
+		"last bytes":      {"bytes=-2", "203.0.113.9", "browser"},
+	} {
+		if rec := getDownloadRange(h, tokenID, c[0], c[1], c[2]); rec.Code < 400 {
+			t.Errorf("%s = %d, want a refusal", name, rec.Code)
+		}
+	}
+	if count, _ := downloadCount(t, h, tokenID); count != 1 {
+		t.Fatalf("download_count = %d, want 1", count)
+	}
+}
+
+func TestRangeRequestSpendsAnUnusedLink(t *testing.T) {
+	h := newTestHandler(t)
+	tokenID := seedActiveToken(t, h, "watermarked/clip.mp4", true)
+	if rec := getDownloadRange(h, tokenID, "bytes=1-", "203.0.113.9", "browser"); rec.Code != http.StatusPartialContent {
+		t.Fatalf("status = %d, want 206", rec.Code)
+	}
+	if count, state := downloadCount(t, h, tokenID); count != 1 || state != "CONSUMED" {
+		t.Fatalf("count=%d state=%s, want 1/CONSUMED", count, state)
+	}
+}
+
+func TestRevokedLinkCannotBeResumed(t *testing.T) {
+	h := newTestHandler(t)
+	tokenID := seedActiveToken(t, h, "watermarked/clip.mp4", true)
+	getDownloadRange(h, tokenID, "", "203.0.113.9", "browser")
+	if err := db.ExpireToken(h.DB, tokenID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := getDownloadRange(h, tokenID, "bytes=2-", "203.0.113.9", "browser"); rec.Code < 400 {
+		t.Fatalf("status = %d, want a refusal", rec.Code)
+	}
+}

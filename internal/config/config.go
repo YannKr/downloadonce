@@ -98,7 +98,7 @@ func Load() *Config {
 	return &Config{
 		ListenAddr:            envOr("LISTEN_ADDR", ":8080"),
 		DataDir:               envOr("DATA_DIR", "./data"),
-		BaseURL:               envOr("BASE_URL", "http://localhost:8080"),
+		BaseURL:               strings.TrimRight(envOr("BASE_URL", "http://localhost:8080"), "/"),
 		SessionSecret:         envOr("SESSION_SECRET", ""),
 		TrustedProxies:        parsePrefixes(envOr("TRUSTED_PROXIES", "")),
 		MaxUploadBytes:        envInt64Or("MAX_UPLOAD_BYTES", 5*1024*1024*1024),

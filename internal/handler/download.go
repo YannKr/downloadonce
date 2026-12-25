@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -29,6 +30,10 @@ type downloadPageData struct {
 	Token     *model.DownloadToken
 	BaseURL   string
 	Branding  model.BrandingData
+
+	// ZipOnly hides the per-file buttons when the link has too few downloads
+	// left to fetch every file by itself.
+	ZipOnly bool
 }
 
 func (h *Handler) DownloadPage(w http.ResponseWriter, r *http.Request) {
@@ -53,6 +58,15 @@ func (h *Handler) DownloadPage(w http.ResponseWriter, r *http.Request) {
 				Title: "Not Ready",
 				Data:  map[string]interface{}{"TokenID": token.ID, "Progress": 0},
 			})
+			return
+		}
+
+		// A file that failed for good is the sender's to retry. Queueing it again
+		// on every visit would fail the same way, and tell the recipient to wait.
+		if failed, err := db.TokenHasFailedFile(h.DB, token.ID); err != nil {
+			slog.Error("check failed files", "error", err, "token", token.ID)
+		} else if failed {
+			h.render(w, r, "download_failed.html", PageData{Title: "Not Available"})
 			return
 		}
 
@@ -152,6 +166,7 @@ func (h *Handler) DownloadPage(w http.ResponseWriter, r *http.Request) {
 			Token:     token,
 			BaseURL:   h.Cfg.BaseURL,
 			Branding:  branding,
+			ZipOnly:   len(assets) > 1 && token.MaxDownloads != nil && *token.MaxDownloads-token.DownloadCount < len(assets),
 		},
 	})
 }
@@ -167,8 +182,8 @@ func (h *Handler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	token, err := db.GetToken(h.DB, tokenStr)
-	if err != nil || token == nil || token.State != "ACTIVE" {
-		http.NotFound(w, r)
+	if err != nil || token == nil || !servableState(token, r) {
+		h.refuseFile(w, r, token)
 		return
 	}
 
@@ -224,7 +239,7 @@ func (h *Handler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 	filename := sanitizeFilename(campaign.Name) + ext
 
 	w.Header().Set("Content-Disposition",
-		fmt.Sprintf(`attachment; filename="%s"`, filename))
+		attachment(filename))
 	http.ServeContent(w, r, filename, fi.ModTime(), f)
 }
 
@@ -240,8 +255,8 @@ func (h *Handler) DownloadAssetFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	token, err := db.GetToken(h.DB, tokenStr)
-	if err != nil || token == nil || token.State != "ACTIVE" {
-		http.NotFound(w, r)
+	if err != nil || token == nil || !servableState(token, r) {
+		h.refuseFile(w, r, token)
 		return
 	}
 
@@ -297,7 +312,7 @@ func (h *Handler) DownloadZip(w http.ResponseWriter, r *http.Request) {
 
 	token, err := db.GetToken(h.DB, tokenStr)
 	if err != nil || token == nil || token.State != "ACTIVE" {
-		http.NotFound(w, r)
+		h.refuseFile(w, r, token)
 		return
 	}
 
@@ -359,17 +374,14 @@ func (h *Handler) DownloadZip(w http.ResponseWriter, r *http.Request) {
 	zipName := sanitizeFilename(campaign.Name) + ".zip"
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition",
-		fmt.Sprintf(`attachment; filename="%s"`, zipName))
+		attachment(zipName))
 
 	zw := zip.NewWriter(w)
 	defer zw.Close()
 
+	used := map[string]bool{}
 	for i, asset := range assets {
-		ext := filepath.Ext(asset.OriginalPath)
-		if asset.AssetType == "video" {
-			ext = ".mp4"
-		}
-		entryName := sanitizeFilename(asset.OriginalName) + ext
+		entryName := uniqueName(deliveredName(asset), used)
 
 		entry, err := zw.Create(entryName)
 		if err != nil {
@@ -397,15 +409,48 @@ func (h *Handler) serveAssetFile(w http.ResponseWriter, r *http.Request, token *
 		return
 	}
 
-	ext := filepath.Ext(asset.OriginalPath)
-	if asset.AssetType == "video" {
-		ext = ".mp4"
-	}
-	filename := sanitizeFilename(asset.OriginalName) + ext
+	filename := deliveredName(asset)
 
 	w.Header().Set("Content-Disposition",
-		fmt.Sprintf(`attachment; filename="%s"`, filename))
+		attachment(filename))
 	http.ServeContent(w, r, filename, fi.ModTime(), f)
+}
+
+// resumeWindow is how long after its first request a download can be resumed.
+const resumeWindow = 24 * time.Hour
+
+// isRangeContinuation reports whether the request asks for a file from some
+// point after its start, as browsers do to resume a broken download.
+func isRangeContinuation(r *http.Request) bool {
+	spec, ok := strings.CutPrefix(r.Header.Get("Range"), "bytes=")
+	if !ok || strings.Contains(spec, ",") {
+		return false
+	}
+	first, _, ok := strings.Cut(spec, "-")
+	if !ok {
+		return false
+	}
+	start, err := strconv.ParseInt(strings.TrimSpace(first), 10, 64)
+	return err == nil && start > 0
+}
+
+// servableState reports whether the token's state allows a file request at all.
+// A spent link is let through only to resume; recordDownloadForAsset then
+// checks that this client is the one that spent it.
+func servableState(token *model.DownloadToken, r *http.Request) bool {
+	return token.State == "ACTIVE" || (token.State == "CONSUMED" && isRangeContinuation(r))
+}
+
+// refuseFile answers a request for a file the token does not give access to. A
+// recipient gets here by clicking a second time, so a spent link says so.
+func (h *Handler) refuseFile(w http.ResponseWriter, r *http.Request, token *model.DownloadToken) {
+	if token == nil || token.State != "CONSUMED" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusGone)
+	h.render(w, r, "download_expired.html", PageData{Title: "Link Used"})
 }
 
 // openServable opens a watermarked file and checks that it is a regular
@@ -459,6 +504,17 @@ func (h *Handler) recordDownload(w http.ResponseWriter, r *http.Request, token *
 // its event. It reports false, having already answered the request, when the
 // download must not go ahead.
 func (h *Handler) recordDownloadForAsset(w http.ResponseWriter, r *http.Request, token *model.DownloadToken, campaign *model.Campaign, assetID string) bool {
+	// Picking up a broken download is not a new one. Without this a dropped
+	// connection would spend a single-use link on half a file.
+	if isRangeContinuation(r) {
+		resumed, err := db.HasRecentDownload(h.DB, token.ID, assetID, realIP(r), r.UserAgent(), time.Now().Add(-resumeWindow))
+		if err != nil {
+			slog.Error("download: check resume", "error", err, "token", token.ID)
+		} else if resumed {
+			return true
+		}
+	}
+
 	// The UPDATE is the authority on whether this request may have the file.
 	// It only matches a token that is still ACTIVE, so of two parallel
 	// requests for a single-use link exactly one wins and the other is told
@@ -532,6 +588,38 @@ func realIP(r *http.Request) string {
 	return hostOnly(r.RemoteAddr)
 }
 
+// attachment builds a Content-Disposition header. Names outside ASCII need
+// their own encoding, which FormatMediaType takes care of.
+func attachment(filename string) string {
+	return mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+}
+
+// deliveredName is the file name a recipient gets: the uploaded name with the
+// extension of the watermarked file.
+func deliveredName(asset model.Asset) string {
+	ext := strings.ToLower(filepath.Ext(asset.OriginalPath))
+	if asset.AssetType == "video" {
+		ext = ".mp4"
+	}
+	name := asset.OriginalName
+	// Only a real extension is replaced. "Cut 1.2" is a name without one.
+	if old := filepath.Ext(name); detectExtensions[strings.ToLower(old)] {
+		name = strings.TrimSuffix(name, old)
+	}
+	return sanitizeFilename(name) + ext
+}
+
+// uniqueName adds a number to a name that is already used in the archive.
+func uniqueName(name string, used map[string]bool) string {
+	ext := filepath.Ext(name)
+	candidate := name
+	for i := 2; used[strings.ToLower(candidate)]; i++ {
+		candidate = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ext), i, ext)
+	}
+	used[strings.ToLower(candidate)] = true
+	return candidate
+}
+
 func sanitizeFilename(name string) string {
 	replacer := strings.NewReplacer(
 		"/", "_",
@@ -546,7 +634,7 @@ func sanitizeFilename(name string) string {
 	)
 	s := replacer.Replace(name)
 	if len(s) > 200 {
-		s = s[:200]
+		s = strings.ToValidUTF8(s[:200], "")
 	}
 	return s
 }

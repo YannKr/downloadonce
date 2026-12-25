@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -59,8 +60,11 @@ func (h *Handler) UploadInit(w http.ResponseWriter, r *http.Request) {
 	_, mimeOK := watermark.MimeToExt[req.MimeType]
 	if !mimeOK {
 		ext := strings.ToLower(filepath.Ext(req.Filename))
-		for _, e := range watermark.MimeToExt {
+		for mimeType, e := range watermark.MimeToExt {
 			if e == ext {
+				// Browsers do not know every type (.mkv, for one). The type decides
+				// how the file is watermarked, so keep the real one.
+				req.MimeType = mimeType
 				mimeOK = true
 				break
 			}
@@ -291,6 +295,12 @@ func (h *Handler) UploadComplete(w http.ResponseWriter, r *http.Request) {
 	if assetType == "" {
 		assetType = "video"
 	}
+	if err := watermark.CheckSource(context.Background(), destPath, assetType); err != nil {
+		slog.Warn("upload refused", "file", session.Filename, "error", err, "cause", errors.Unwrap(err))
+		os.RemoveAll(assetDir)
+		jsonError(w, err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
 	var duration *float64
 	var width, height *int64
 	var pageCount *int
@@ -303,7 +313,7 @@ func (h *Handler) UploadComplete(w http.ResponseWriter, r *http.Request) {
 		h64 := int64(probe.Height)
 		width = &w64
 		height = &h64
-		if probe.DurationSecs > 0 {
+		if assetType == "video" && probe.DurationSecs > 0 {
 			duration = &probe.DurationSecs
 		}
 	}

@@ -30,6 +30,12 @@ type settingsData struct {
 }
 
 func (h *Handler) SettingsPage(w http.ResponseWriter, r *http.Request) {
+	h.renderSettings(w, r, "", "")
+}
+
+// renderSettings shows the whole settings page. newKey is an API key that was
+// just made and is shown this once.
+func (h *Handler) renderSettings(w http.ResponseWriter, r *http.Request, newKey, flash string) {
 	accountID := auth.AccountFromContext(r.Context())
 	keys, _ := db.ListAPIKeys(h.DB, accountID)
 	webhooks, _ := db.ListWebhooks(h.DB, accountID)
@@ -60,7 +66,8 @@ func (h *Handler) SettingsPage(w http.ResponseWriter, r *http.Request) {
 		hasBrandLogo = account.BrandLogoPath != ""
 	}
 
-	h.renderAuth(w, r, "settings.html", "Settings", settingsData{
+	data := settingsData{
+		NewAPIKey:           newKey,
 		APIKeys:             keys,
 		Webhooks:            webhooks,
 		SMTPEnabled:         h.Cfg.SMTPHost != "",
@@ -72,6 +79,14 @@ func (h *Handler) SettingsPage(w http.ResponseWriter, r *http.Request) {
 		BrandName:           brandName,
 		BrandFooter:         brandFooter,
 		HasBrandLogo:        hasBrandLogo,
+	}
+	h.render(w, r, "settings.html", PageData{
+		Title:         "Settings",
+		Authenticated: true,
+		IsAdmin:       auth.IsAdmin(r.Context()),
+		UserName:      auth.NameFromContext(r.Context()),
+		Flash:         flash,
+		Data:          data,
 	})
 }
 
@@ -110,22 +125,7 @@ func (h *Handler) APIKeyCreate(w http.ResponseWriter, r *http.Request) {
 
 	db.InsertAuditLog(h.DB, accountID, "api_key_created", "api_key", apiKey.ID, name, r.RemoteAddr)
 
-	keys, _ := db.ListAPIKeys(h.DB, accountID)
-	webhooks, _ := db.ListWebhooks(h.DB, accountID)
-
-	h.render(w, r, "settings.html", PageData{
-		Title:         "Settings",
-		Authenticated: true,
-		IsAdmin:       auth.IsAdmin(r.Context()),
-		UserName:      auth.NameFromContext(r.Context()),
-		Flash:         "API key created. Copy it now it won't be shown again.",
-		Data: settingsData{
-			APIKeys:     keys,
-			Webhooks:    webhooks,
-			NewAPIKey:   fullKey,
-			SMTPEnabled: h.Cfg.SMTPHost != "",
-		},
-	})
+	h.renderSettings(w, r, fullKey, "API key created. Copy it now, it won't be shown again.")
 }
 
 func (h *Handler) APIKeyDelete(w http.ResponseWriter, r *http.Request) {

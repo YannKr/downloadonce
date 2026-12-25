@@ -46,7 +46,7 @@ func ClaimNextJob(database *sql.DB, jobTypes []string) (*model.Job, error) {
 		args[i] = jt
 	}
 	query += `) AND (next_retry_at IS NULL OR next_retry_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-			ORDER BY created_at ASC LIMIT 1
+			ORDER BY job_type = 'detect' DESC, created_at ASC LIMIT 1
 		)
 		RETURNING id, job_type, campaign_id, token_id, COALESCE(asset_id, ''), state, progress,
 		          COALESCE(input_path, ''), COALESCE(result_data, ''),
@@ -118,16 +118,47 @@ func RetryOrFailJob(database *sql.DB, id, errorMsg string, delay time.Duration) 
 	return err == nil, err
 }
 
-// ResetJobForManualRetry resets a FAILED job back to PENDING with retry_count
-// zeroed, so it will be picked up by workers again.
-func ResetJobForManualRetry(database *sql.DB, id string) error {
-	_, err := database.Exec(
+// RetryFailedJobs queues the token's failed files again with a fresh retry
+// count, and returns how many there were. A file with a newer job that is
+// waiting, running or done is left alone. The campaign is part of the condition
+// because both ids come from the request.
+func RetryFailedJobs(database *sql.DB, tokenID, campaignID string) (int, error) {
+	res, err := database.Exec(
 		`UPDATE jobs SET state = 'PENDING', retry_count = 0, max_retries = 3,
 		 next_retry_at = NULL, progress = 0, error_message = NULL,
 		 started_at = NULL, completed_at = NULL
-		 WHERE id = ? AND state = 'FAILED'`, id,
+		 WHERE id IN (
+		   SELECT MAX(j.id) FROM jobs j
+		   WHERE j.token_id = ? AND j.campaign_id = ? AND j.state = 'FAILED'
+		     AND NOT EXISTS (
+		       SELECT 1 FROM jobs o
+		       WHERE o.token_id = j.token_id AND COALESCE(o.asset_id, '') = COALESCE(j.asset_id, '') AND o.state != 'FAILED'
+		     )
+		   GROUP BY COALESCE(j.asset_id, '')
+		 )`, tokenID, campaignID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// TokenHasFailedFile reports whether some file of the token failed for good and
+// is not being tried again.
+func TokenHasFailedFile(database *sql.DB, tokenID string) (bool, error) {
+	var failed bool
+	err := database.QueryRow(`
+		SELECT EXISTS (
+			SELECT 1 FROM jobs j
+			WHERE j.token_id = ? AND j.state = 'FAILED'
+			  AND NOT EXISTS (
+			    SELECT 1 FROM jobs o
+			    WHERE o.token_id = j.token_id AND COALESCE(o.asset_id, '') = COALESCE(j.asset_id, '') AND o.state != 'FAILED'
+			  )
+		)`, tokenID,
+	).Scan(&failed)
+	return failed, err
 }
 
 func UpdateJobProgress(database *sql.DB, id string, progress int) error {
@@ -227,17 +258,23 @@ func ListJobsByCampaign(database *sql.DB, campaignID string) ([]model.Job, error
 	return jobs, rows.Err()
 }
 
-// EnqueueJobIfNotExists creates a watermark job for the given token only if
-// no PENDING or RUNNING job already exists for that token. Returns true if
-// a job already existed (no new row inserted).
+// EnqueueJobIfNotExists creates a watermark job for one file of a token unless
+// one is already waiting or running, or the file is done and the token is only
+// waiting for its other files. A finished file is made again when nothing is in
+// progress: then the token should have been active, and this repairs it.
+// Returns true if no new row was inserted.
 func EnqueueJobIfNotExists(database *sql.DB, j *model.Job) (alreadyExists bool, err error) {
 	res, err := database.Exec(
 		`INSERT INTO jobs (id, job_type, campaign_id, token_id, asset_id, state)
 		 SELECT ?, ?, ?, ?, ?, 'PENDING'
 		 WHERE NOT EXISTS (
 		   SELECT 1 FROM jobs WHERE token_id = ? AND asset_id = ? AND state IN ('PENDING', 'RUNNING')
+		 ) AND NOT (
+		   EXISTS (SELECT 1 FROM jobs WHERE token_id = ? AND asset_id = ? AND state = 'COMPLETED')
+		   AND EXISTS (SELECT 1 FROM jobs WHERE token_id = ? AND state IN ('PENDING', 'RUNNING'))
 		 )`,
 		j.ID, j.JobType, j.CampaignID, j.TokenID, j.AssetID, j.TokenID, j.AssetID,
+		j.TokenID, j.AssetID, j.TokenID,
 	)
 	if err != nil {
 		return false, err
@@ -247,30 +284,6 @@ func EnqueueJobIfNotExists(database *sql.DB, j *model.Job) (alreadyExists bool, 
 }
 
 // GetJobByToken returns the latest job for a given token ID.
-// GetJobByTokenInCampaign returns the most recent job for a token, but only
-// when that job belongs to the given campaign. A job's campaign_id is set from
-// the token's campaign when it is enqueued, so this also binds the token.
-func GetJobByTokenInCampaign(database *sql.DB, tokenID, campaignID string) (*model.Job, error) {
-	j := &model.Job{}
-	var createdAt SQLiteTime
-	err := database.QueryRow(`
-		SELECT id, job_type, campaign_id, token_id, state, progress,
-		       COALESCE(error_message, ''), retry_count, max_retries, created_at
-		FROM jobs WHERE token_id = ? AND campaign_id = ?
-		ORDER BY created_at DESC LIMIT 1`, tokenID, campaignID,
-	).Scan(&j.ID, &j.JobType, &j.CampaignID, &j.TokenID,
-		&j.State, &j.Progress, &j.ErrorMessage,
-		&j.RetryCount, &j.MaxRetries, &createdAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	j.CreatedAt = createdAt.Time
-	return j, nil
-}
-
 func GetJobByToken(database *sql.DB, tokenID string) (*model.Job, error) {
 	j := &model.Job{}
 	var createdAt SQLiteTime
@@ -292,20 +305,36 @@ func GetJobByToken(database *sql.DB, tokenID string) (*model.Job, error) {
 	return j, nil
 }
 
-// ResetStuckJobs resets jobs that have been in RUNNING state longer than the
-// given threshold back to PENDING. Does NOT increment retry_count since this
-// is not a normal failure (e.g., server crash).
-func ResetStuckJobs(database *sql.DB, stuckThreshold time.Duration) (int, error) {
-	cutoff := time.Now().UTC().Add(-stuckThreshold).Format("2006-01-02T15:04:05.000Z")
+// RequeueInterruptedJobs puts jobs that a previous process left RUNNING back in
+// the queue, without counting a retry. Call it once, before any worker starts:
+// at that moment nothing can really be running. A running job must never be
+// requeued on its age, because a long film legitimately takes hours and a
+// second worker would then write the same output file.
+func RequeueInterruptedJobs(database *sql.DB) (int, error) {
 	res, err := database.Exec(
 		`UPDATE jobs SET state = 'PENDING', started_at = NULL, progress = 0, next_retry_at = NULL
-		 WHERE state = 'RUNNING' AND started_at < ?`, cutoff,
-	)
+		 WHERE state = 'RUNNING'`)
 	if err != nil {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
 	return int(n), nil
+}
+
+// TokenAssetsReady reports whether every file of the token's campaign has a
+// completed watermark job. It looks at files, not jobs: a file that failed and
+// was then done again has two jobs, and one completed job is enough.
+func TokenAssetsReady(database *sql.DB, tokenID string) (bool, error) {
+	var missing int
+	err := database.QueryRow(`
+		SELECT COUNT(*) FROM (
+			SELECT asset_id FROM jobs
+			WHERE token_id = ? AND asset_id IS NOT NULL AND asset_id != ''
+			GROUP BY asset_id
+			HAVING SUM(CASE WHEN state = 'COMPLETED' THEN 1 ELSE 0 END) = 0
+		)`, tokenID,
+	).Scan(&missing)
+	return missing == 0, err
 }
 
 func InsertWatermarkIndex(database *sql.DB, payloadHex, tokenID, campaignID, recipientID, wmAlgorithm string) error {

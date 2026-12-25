@@ -102,11 +102,11 @@
     <div class="checkbox-group">
       <label class="checkbox-label">
         <input type="checkbox" name="visible_wm" {{if .Data.VisibleWM}}checked{{end}}>
-        Visible watermark (text overlay on image/video)
+        Visible watermark on images (videos and PDFs always have one)
       </label>
       <label class="checkbox-label">
         <input type="checkbox" name="invisible_wm" {{if .Data.InvisibleWM}}checked{{end}}>
-        Invisible watermark (DWT-DCT steganographic, survives JPEG re-compression)
+        Invisible watermark in images (survives JPEG re-compression, not cropping or resizing)
       </label>
     </div>
   </div>
@@ -141,14 +141,6 @@
           <label for="access_end">Access Window End (optional)</label>
           <input type="datetime-local" id="access_end" name="access_end" value="{{.Data.AccessEnd}}">
         </div>
-      </div>
-
-      <div class="checkbox-group">
-        <label class="checkbox-label">
-          <input type="checkbox" name="require_email_verify" {{if .Data.RequireEmailVerify}}checked{{end}}>
-          Require email verification (OTP) before download
-          <small class="text-muted">(requires SMTP to be configured)</small>
-        </label>
       </div>
     </div>
   </details>
