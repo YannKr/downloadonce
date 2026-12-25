@@ -1,0 +1,13 @@
+{
+  "name": "downloadonce-e2e",
+  "private": true,
+  "description": "Real-browser test of the whole app on a fresh install",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}
